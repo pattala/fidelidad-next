@@ -527,6 +527,10 @@ export const PointsHistoryModal = ({ isOpen, onClose, client, onClientUpdated }:
                                                                             <span className="text-[10px] font-bold text-red-500 bg-red-50 px-1.5 py-0.5 rounded mt-1 inline-block border border-red-100 w-fit">
                                                                                 Vencido {dateStr ? `el ${dateStr}` : ''} (Perdidos: {item.expiredAmount || item.amount})
                                                                             </span>
+                                                                        ) : item.status === 'reversed' ? (
+                                                                            <span className="text-[10px] font-bold text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded mt-1 inline-block border border-rose-200 w-fit">
+                                                                                Anulado / Revertido (Orig: {item.amount})
+                                                                            </span>
                                                                         ) : (
                                                                             <span className="text-[10px] font-medium text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded mt-1 inline-block border border-gray-200 w-fit">
                                                                                 Agotado por Canje {dateStr ? `el ${dateStr}` : ''} (Orig: {item.amount})

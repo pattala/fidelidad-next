@@ -123,8 +123,8 @@ export const ExpirationService = {
                 const data = d.data();
                 const currentRemaining = data.remainingPoints !== undefined ? data.remainingPoints : data.amount;
 
-                // Skip if no points left or already marked as expired
-                if (currentRemaining <= 0 || data.status === 'expired') return;
+                // Skip if no points left or already marked as expired/reversed
+                if (currentRemaining <= 0 || data.status === 'expired' || data.status === 'reversed') return;
 
                 if (data.expiresAt) {
                     const expireDate = data.expiresAt.toDate ? data.expiresAt.toDate() : new Date(data.expiresAt);
@@ -193,7 +193,7 @@ export const ExpirationService = {
 
             snap.docs.forEach(d => {
                 const hData = d.data();
-                if (hData.status === 'expired' || hData.isExpirationAdjustment) return;
+                if (hData.status === 'expired' || hData.status === 'reversed' || hData.isExpirationAdjustment) return;
 
                 const rawAmount = hData.amount ?? hData.puntos ?? 0;
                 const amount = Number(rawAmount);

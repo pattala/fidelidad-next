@@ -42,6 +42,10 @@
     ],
     "rewrites": [
         {
+            "source": "/api/reverse-points",
+            "destination": "/api/assign-points.js?action=reverse"
+        },
+        {
             "source": "/api/(.*)",
             "destination": "/api/$1.js"
         },

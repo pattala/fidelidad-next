@@ -277,7 +277,18 @@ export default async function handler(req, res) {
                 read: false
             });
 
-            result = { ok: true, pointsRedeemed: pointsNeeded, newBalance: newTotalPoints, unifiedMsg, redemptionCode: shortCode, auditDetails: result.auditDetails || [] };
+            result = {
+                ok: true,
+                pointsRedeemed: pointsNeeded,
+                newBalance: newTotalPoints,
+                unifiedMsg,
+                redemptionCode: shortCode,
+                prizeId,
+                prizeName: pData.name,
+                internalCost: Number(pData.internalCost) || 0,
+                redeemedValue: Number(pData.cashValue) || 0,
+                auditDetails: result.auditDetails || []
+            };
 
             // --- WHATSAPP LINK GENERATION (MANUAL TRIGGER) ---
             const isWhatsAppConfigured = whatsappEnabled && channels.includes('whatsapp');

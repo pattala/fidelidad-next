@@ -28,11 +28,69 @@ function getAuth() {
     return admin.auth();
 }
 
+export function normalizeSearchText(str) {
+    return String(str || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
+}
+
+function mapClientSearchResult(id, data) {
+    return {
+        id,
+        name: data.name || data.nombre || '',
+        dni: data.dni || '',
+        socioNumber: data.socioNumber || data.numeroSocio || data.socio_number || '',
+        phone: data.phone || data.telefono || '',
+        points: data.points ?? data.puntos ?? 0,
+        accumulated_balance: data.accumulated_balance ?? 0,
+        birthDate: data.birthDate || data.fechaNacimiento || '',
+        isTestUser: data.isTestUser === true,
+        pets: data.pets || []  // Incluir mascotas para la extensión y POS
+    };
+}
+
+export function filterAndRankClients(docsList, rawQuery, maxResults = 15) {
+    const qNorm = normalizeSearchText(rawQuery);
+    if (!qNorm) return [];
+    const tokens = qNorm.split(/\s+/).filter(Boolean);
+    const scored = [];
+
+    for (const item of docsList) {
+        const data = item.data || item;
+        if (data.role === 'admin') continue;
+
+        const nameRaw = data.name || data.nombre || '';
+        const nameNorm = normalizeSearchText(nameRaw);
+        const dniNorm = normalizeSearchText(data.dni || '');
+        const socioNorm = normalizeSearchText(data.socioNumber ?? data.numeroSocio ?? data.socio_number ?? '');
+        const phoneNorm = normalizeSearchText(data.phone || data.telefono || '');
+        const haystack = `${nameNorm} ${dniNorm} ${socioNorm} ${phoneNorm}`.trim();
+
+        const allMatch = tokens.every((tok) => haystack.includes(tok));
+        if (!allMatch) continue;
+
+        let score = 20;
+        if (socioNorm === qNorm || dniNorm === qNorm) score = 100;
+        else if (nameNorm.startsWith(qNorm) || dniNorm.startsWith(qNorm) || socioNorm.startsWith(qNorm)) score = 80;
+        else if (nameNorm.split(/\s+/).some((w) => w.startsWith(qNorm))) score = 60;
+
+        scored.push({
+            score,
+            client: mapClientSearchResult(item.id, data)
+        });
+    }
+
+    scored.sort((a, b) => b.score - a.score || (a.client.name || '').localeCompare(b.client.name || ''));
+    return scored.slice(0, maxResults).map((s) => s.client);
+}
+
 // ---------- Handler ----------
 export default async function handler(req, res) {
     if (req.method === "OPTIONS") return res.status(204).end();
 
-    // MODO BÚSQUEDA (Para la Extensión)
+    // MODO BÚSQUEDA (Para la Extensión y POS)
     if (req.method === "GET") {
         try {
             const db = getDb();
@@ -43,59 +101,78 @@ export default async function handler(req, res) {
                 return res.status(401).json({ ok: false, error: "Unauthorized" });
             }
 
-            if (!q || q.length < 3) return res.status(200).json({ ok: true, clients: [] });
+            const qTrim = String(q || '').trim();
+            const isPrefetchConfig = qTrim === '__cfg__';
+            if (!isPrefetchConfig && qTrim.length < 3) return res.status(200).json({ ok: true, clients: [] });
 
             const results = new Map();
             const activePrizes = [];
-            const searchPromises = [];
 
-            // Determinar si la búsqueda es puramente numérica
-            const isNumeric = /^\d+$/.test(q);
-            const qNum = isNumeric ? Number(q) : null;
+            if (!isPrefetchConfig) {
+                const searchPromises = [];
 
-            // 1. Búsquedas por Socio (Paralelo)
-            // Búsqueda por prefijo de texto (si existe como texto)
-            searchPromises.push(db.collection('users').where('socioNumber', '>=', q).where('socioNumber', '<=', q + '\uf8ff').limit(5).get());
-            searchPromises.push(db.collection('users').where('numeroSocio', '>=', q).where('numeroSocio', '<=', q + '\uf8ff').limit(5).get());
-            searchPromises.push(db.collection('users').where('socio_number', '>=', q).where('socio_number', '<=', q + '\uf8ff').limit(5).get());
+                // Determinar si la búsqueda es puramente numérica
+                const isNumeric = /^\d+$/.test(qTrim);
+                const qNum = isNumeric ? Number(qTrim) : null;
 
-            // 2. Búsqueda por coincidencia exacta de NÚMERO (Importante para tipos numéricos)
-            if (isNumeric) {
-                searchPromises.push(db.collection('users').where('socioNumber', '==', qNum).limit(5).get());
-                searchPromises.push(db.collection('users').where('numeroSocio', '==', qNum).limit(5).get());
-                searchPromises.push(db.collection('users').where('socio_number', '==', qNum).limit(5).get());
-            }
+                // 1. Búsquedas por Socio (Paralelo)
+                searchPromises.push(db.collection('users').where('socioNumber', '>=', qTrim).where('socioNumber', '<=', qTrim + '\uf8ff').limit(5).get());
+                searchPromises.push(db.collection('users').where('numeroSocio', '>=', qTrim).where('numeroSocio', '<=', qTrim + '\uf8ff').limit(5).get());
+                searchPromises.push(db.collection('users').where('socio_number', '>=', qTrim).where('socio_number', '<=', qTrim + '\uf8ff').limit(5).get());
 
-            // 3. Búsqueda por DNI (prefijo)
-            searchPromises.push(db.collection('users').where('dni', '>=', q).where('dni', '<=', q + '\uf8ff').limit(5).get());
+                // 2. Búsqueda por coincidencia exacta de NÚMERO (Importante para tipos numéricos)
+                if (isNumeric) {
+                    searchPromises.push(db.collection('users').where('socioNumber', '==', qNum).limit(5).get());
+                    searchPromises.push(db.collection('users').where('numeroSocio', '==', qNum).limit(5).get());
+                    searchPromises.push(db.collection('users').where('socio_number', '==', qNum).limit(5).get());
+                }
 
-            // 4. Búsqueda por Nombre (intentar raw y capitalizado)
-            searchPromises.push(db.collection('users').where('name', '>=', q).where('name', '<=', q + '\uf8ff').limit(5).get());
-            const capitalized = q.charAt(0).toUpperCase() + q.slice(1);
-            if (capitalized !== q) {
-                searchPromises.push(db.collection('users').where('name', '>=', capitalized).where('name', '<=', capitalized + '\uf8ff').limit(5).get());
-            }
+                // 3. Búsqueda por DNI (prefijo)
+                searchPromises.push(db.collection('users').where('dni', '>=', qTrim).where('dni', '<=', qTrim + '\uf8ff').limit(5).get());
 
-            // Ejecutar todas las búsquedas en PARALELO
-            const statusSnaps = await Promise.all(searchPromises);
-
-            statusSnaps.forEach(snap => {
-                snap.docs.forEach(d => {
-                    const data = d.data();
-                    if (!results.has(d.id)) {
-                        results.set(d.id, {
-                            id: d.id,
-                            name: data.name || data.nombre,
-                            dni: data.dni,
-                            socioNumber: data.socioNumber || data.numeroSocio || data.socio_number,
-                            phone: data.phone || data.telefono,
-                            points: data.points ?? data.puntos ?? 0,
-                            accumulated_balance: data.accumulated_balance ?? 0,
-                            pets: data.pets || []  // Incluir mascotas para la extensión
-                        });
-                    }
+                // 4. Búsqueda por Nombre / nombre (raw, capitalizado, Title Case y MAYÚSCULAS)
+                const nameVariants = new Set([
+                    qTrim,
+                    qTrim.charAt(0).toUpperCase() + qTrim.slice(1).toLowerCase(),
+                    qTrim.replace(/\b\w/g, (c) => c.toUpperCase()),
+                    qTrim.toUpperCase()
+                ]);
+                nameVariants.forEach((variant) => {
+                    searchPromises.push(db.collection('users').where('name', '>=', variant).where('name', '<=', variant + '\uf8ff').limit(5).get());
+                    searchPromises.push(db.collection('users').where('nombre', '>=', variant).where('nombre', '<=', variant + '\uf8ff').limit(5).get());
                 });
-            });
+
+                // Ejecutar búsquedas indexadas en PARALELO
+                const statusSnaps = await Promise.all(searchPromises);
+
+                statusSnaps.forEach(snap => {
+                    snap.docs.forEach(d => {
+                        const data = d.data();
+                        if (data.role === 'admin') return;
+                        if (!results.has(d.id)) {
+                            results.set(d.id, mapClientSearchResult(d.id, data));
+                        }
+                    });
+                });
+
+                // Fallback insensible a mayúsculas, acentos y apellidos/subcadenas cuando las queries exactas no alcanzan
+                if (results.size < 10) {
+                    const fallbackSnap = await db.collection('users')
+                        .select('name', 'nombre', 'dni', 'socioNumber', 'numeroSocio', 'socio_number', 'phone', 'telefono', 'points', 'puntos', 'accumulated_balance', 'pets', 'birthDate', 'fechaNacimiento', 'role', 'isTestUser')
+                        .limit(1500)
+                        .get();
+                    const ranked = filterAndRankClients(
+                        fallbackSnap.docs.map(d => ({ id: d.id, data: d.data() })),
+                        qTrim,
+                        15
+                    );
+                    ranked.forEach((c) => {
+                        if (!results.has(c.id)) {
+                            results.set(c.id, c);
+                        }
+                    });
+                }
+            }
 
             // 4. Obtener ratio de conversión oficial (config/general)
             const configSnap = await db.collection('config').doc('general').get();
@@ -189,6 +266,8 @@ export default async function handler(req, res) {
                     image: p.image || '',
                     description: p.description || '',
                     stock: p.stock ?? 99,
+                    cashValue: Number(p.cashValue) || 0,
+                    internalCost: Number(p.internalCost) || 0,
                     isInternal: p.isInternal || false,
                     requiresMinimumPurchase: p.requiresMinimumPurchase || false,
                     minimumPurchaseAmount: p.minimumPurchaseAmount || 0
@@ -200,6 +279,8 @@ export default async function handler(req, res) {
                 clients: Array.from(results.values()),
                 pointsMoneyBase,
                 pointsPerPeso,
+                discountRecoveryRatio: Number(configData.discountRecoveryRatio) || 0,
+                enableExternalIntegration: configData.enableExternalIntegration !== false,
 
                 enablePetModule: configData.enablePetModule === true,  // Flag para la extensión
                 allowEmployeePrizeOverride: configData.allowEmployeePrizeOverride === true, // Para el catálogo
@@ -215,6 +296,10 @@ export default async function handler(req, res) {
     }
 
     if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method Not Allowed" });
+
+    if (req.query?.action === 'reverse' || req.body?.action === 'reverse') {
+        return reversePointsHandler(req, res);
+    }
 
     try {
         const db = getDb();
@@ -397,6 +482,9 @@ export default async function handler(req, res) {
 
         // 5. Idempotencia & Transacción
         const clientRef = db.collection("users").doc(targetUid);
+        const rawIdemp = req.body?.idempotencyKey || (metadata?.ventaId ? `${metadata?.source || 'ext'}_${metadata.ventaId}` : '');
+        const safeIdempId = rawIdemp ? ('ext_' + String(rawIdemp).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120)) : '';
+        const idempRef = safeIdempId ? clientRef.collection('points_history').doc(safeIdempId) : null;
         let result = { ok: false, debug: {}, auditDetails: [] };
 
         // (now y todayStr ya definidos arriba)
@@ -433,6 +521,34 @@ export default async function handler(req, res) {
             if (!clientSnap.exists) throw new Error("Client not found");
             const cData = clientSnap.data();
 
+            if (idempRef) {
+                const existingIdemp = await tx.get(idempRef);
+                if (existingIdemp.exists) {
+                    const prev = existingIdemp.data() || {};
+                    result = {
+                        ok: true,
+                        alreadyAwarded: true,
+                        pointsAdded: Number(prev.amount || 0),
+                        newBalance: Number(cData.points ?? cData.puntos ?? 0),
+                        newAccumulatedBalance: Number(cData.accumulated_balance ?? 0),
+                        historyId: idempRef.id,
+                        mysteryBoxId: prev.mysteryBoxId || null,
+                        mysteryBoxGenerated: Boolean(prev.mysteryBoxId),
+                        showMysteryBoxAlert: Boolean(prev.mysteryBoxId),
+                        guestData: {
+                            name: cData.name || cData.nombre || 'Socio',
+                            phone: cData.phone || cData.telefono || '',
+                            email: cData.email || cData.correo,
+                            dni: cData.dni || '',
+                            socioNumber: cData.socioNumber || cData.numeroSocio || cData.socio_number || '',
+                            expirationDateStr
+                        },
+                        auditDetails: []
+                    };
+                    return;
+                }
+            }
+
             // Lógica de Referidos (Pre-lectura)
             let referrerSnap = null;
             const isExternal = reason === 'external_integration';
@@ -446,6 +562,21 @@ export default async function handler(req, res) {
                 const referrerRef = db.collection('users').doc(cData.referredBy);
                 referrerSnap = await tx.get(referrerRef);
             }
+
+            // Validación de Ventana Horaria y Caja Sorpresa (antes de escribir historyRef para guardar mysteryBoxId)
+            const startConfig = config.messaging?.engineAllowedStartHour ?? 6;
+            const endConfig = config.messaging?.engineAllowedEndHour ?? 6;
+            const isInsideWindow = isInsideTimeWindow(startConfig, endConfig, now);
+            const isMysteryBoxEligible = Number(finalAmount || 0) >= (config.mysteryBox?.minAmount || 0);
+            const forcedByAdmin = config.mysteryBox?.cashierDecision === false;
+            const shouldGenerateMB = forcedByAdmin ? true : generateMysteryBox;
+            let generatedMbId = null;
+            if (shouldGenerateMB && config.mysteryBox?.enabled && isMysteryBoxEligible && isInsideWindow) {
+                generatedMbId = 'MBX-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).substring(2, 6).toUpperCase();
+            }
+
+            const historyRef = idempRef || clientRef.collection('points_history').doc();
+            const moneySpent = req.body?.moneySpent || (reason === 'external_integration' && finalAmount ? Number(finalAmount) : 0);
 
             // --- ACTUALIZACIÓN DEL CLIENTE (INVITADO) ---
             if (points > 0) {
@@ -461,7 +592,7 @@ export default async function handler(req, res) {
                     [`rewards_awarded.${reason}`]: true,
                     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
                     lastPurchaseDate: admin.firestore.Timestamp.fromDate(recordDate),
-                    // Limitamos el historial rápido a los últimos 1000 movimientos para fluidez en la App
+                    // Limitamos el historial rápido a los últimos 100 movimientos para fluidez en la App
                     historialPuntos: [...(cData.historialPuntos || []), {
                         fechaObtencion: admin.firestore.Timestamp.fromDate(recordDate),
                         puntosObtenidos: points,
@@ -494,21 +625,31 @@ export default async function handler(req, res) {
                 tx.update(clientRef, clientUpdate);
 
                 // Logs e Inbox
-                const moneySpent = req.body?.moneySpent || (reason === 'external_integration' && finalAmount ? Number(finalAmount) : 0);
-                tx.set(clientRef.collection('points_history').doc(), {
-                    amount: points, moneySpent, type: 'credit', reason: reason || 'manual', concept: finalConcept,
-                    date: admin.firestore.Timestamp.fromDate(recordDate), createdAt: admin.firestore.FieldValue.serverTimestamp(),
-                    expiresAt: admin.firestore.Timestamp.fromDate(expirationDate), remainingPoints: points, balanceAfter: newPoints
+                tx.set(historyRef, {
+                    amount: points,
+                    moneySpent,
+                    type: 'credit',
+                    reason: reason || 'manual',
+                    concept: finalConcept,
+                    date: admin.firestore.Timestamp.fromDate(recordDate),
+                    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+                    expiresAt: admin.firestore.Timestamp.fromDate(expirationDate),
+                    remainingPoints: points,
+                    balanceAfter: newPoints,
+                    accumulatedBefore: currentAccumulated,
+                    accumulatedAfter: newAccumulatedBalance,
+                    accumulatedDelta: newAccumulatedBalance - currentAccumulated,
+                    ventaId: metadata?.ventaId || null,
+                    source: metadata?.source || null,
+                    mysteryBoxId: generatedMbId
                 });
 
                 if (!skipNotifications) {
                     let inboxMsg = `¡Has sumado ${points} puntos! (${finalConcept})`;
                     const localFinalAmount = amountOverride ? Number(amountOverride) : Number(amount);
                     const isEligible = localFinalAmount >= (config.mysteryBox?.minAmount || 0);
-                    const forcedByAdmin = config.mysteryBox?.cashierDecision === false;
-                    const shouldGenMB = forcedByAdmin ? true : generateMysteryBox;
 
-                    if (shouldGenMB && config.mysteryBox?.enabled && isEligible) {
+                    if (shouldGenerateMB && config.mysteryBox?.enabled && isEligible && isInsideWindow) {
                         inboxMsg += "\n\n🎁 ¡Has ganado una Caja Sorpresa! Ingresá a la app para jugar.";
                     }
                     tx.set(clientRef.collection('inbox').doc(), {
@@ -519,25 +660,58 @@ export default async function handler(req, res) {
 
                 tx.set(db.collection('transactions').doc(), {
                     uid: targetUid, clientName: cData.name || cData.nombre || 'Socio', points, amount: moneySpent, type: 'credit',
-                    reason: reason || 'manual', concept: finalConcept, date: admin.firestore.Timestamp.fromDate(recordDate)
+                    reason: reason || 'manual', concept: finalConcept, ventaId: metadata?.ventaId || null, date: admin.firestore.Timestamp.fromDate(recordDate)
                 });
 
                 result.ok = true;
                 result.pointsAdded = points;
                 result.newBalance = newPoints;
+                result.newAccumulatedBalance = newAccumulatedBalance;
+                result.historyId = historyRef.id;
             } else {
-                // Si los puntos son 0 pero hay un referido que procesar, aún queremos marcarlo
-                if (referrerSnap && referrerSnap.exists) {
-                    tx.update(clientRef, {
-                        'referralStats.processed': true,
-                        'referralStats.processedAt': admin.firestore.FieldValue.serverTimestamp()
-                    });
-                    result.ok = true;
-                    result.message = "Referral processed without points for guest";
-                } else {
-                    result.ok = true;
-                    result.message = "No points added, no referral to process";
+                const currentPoints = Number(cData.points ?? cData.puntos ?? 0);
+                const zeroUpdate = {};
+                if (reason === 'external_integration' && Number(finalAmount || 0) > 0) {
+                    zeroUpdate.accumulated_balance = newAccumulatedBalance;
+                    zeroUpdate.accumulated_balance_updated_at = admin.firestore.FieldValue.serverTimestamp();
+                    zeroUpdate.lastPurchaseDate = admin.firestore.Timestamp.fromDate(recordDate);
+                    zeroUpdate.updatedAt = admin.firestore.FieldValue.serverTimestamp();
                 }
+                if (referrerSnap && referrerSnap.exists) {
+                    zeroUpdate['referralStats.processed'] = true;
+                    zeroUpdate['referralStats.processedAt'] = admin.firestore.FieldValue.serverTimestamp();
+                }
+                if (Object.keys(zeroUpdate).length > 0) {
+                    tx.update(clientRef, zeroUpdate);
+                }
+                if (idempRef && reason === 'external_integration' && Number(finalAmount || 0) > 0) {
+                    tx.set(idempRef, {
+                        amount: 0,
+                        moneySpent,
+                        type: 'credit',
+                        reason: reason || 'external_integration',
+                        concept: concept || 'Compra en local (acumuló saldo)',
+                        date: admin.firestore.Timestamp.fromDate(recordDate),
+                        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+                        expiresAt: null,
+                        remainingPoints: 0,
+                        balanceAfter: currentPoints,
+                        accumulatedBefore: currentAccumulated,
+                        accumulatedAfter: newAccumulatedBalance,
+                        accumulatedDelta: newAccumulatedBalance - currentAccumulated,
+                        ventaId: metadata?.ventaId || null,
+                        source: metadata?.source || null,
+                        mysteryBoxId: generatedMbId
+                    });
+                }
+                result.ok = true;
+                result.pointsAdded = 0;
+                result.newBalance = currentPoints;
+                result.newAccumulatedBalance = newAccumulatedBalance;
+                result.historyId = idempRef ? idempRef.id : null;
+                result.message = referrerSnap && referrerSnap.exists
+                    ? "Referral processed without points for guest"
+                    : "No points added, accumulated balance updated";
             }
 
             // --- RECOMPENSA AL REFERENTE ---
@@ -687,30 +861,20 @@ export default async function handler(req, res) {
                 timestamp: trueNow.toISOString()
             });
 
-            // 5.4.5 Validación de Ventana Horaria Operativa
-            const startConfig = config.messaging?.engineAllowedStartHour ?? 6;
-            const endConfig = config.messaging?.engineAllowedEndHour ?? 6;
-            const isInsideWindow = isInsideTimeWindow(startConfig, endConfig, now);
-
             // 5.5 GENERACIÓN DE CAJA SORPRESA
-            const isMysteryBoxEligible = finalAmount >= (config.mysteryBox?.minAmount || 0);
-            const forcedByAdmin = config.mysteryBox?.cashierDecision === false;
-            const shouldGenerateMB = forcedByAdmin ? true : generateMysteryBox;
-
-            if (shouldGenerateMB && config.mysteryBox?.enabled && isMysteryBoxEligible && isInsideWindow) {
-                const mbId = 'MBX-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).substring(2, 6).toUpperCase();
+            if (generatedMbId) {
                 const realNowTime = Date.now();
                 const mbExpiresAt = new Date(realNowTime + ((config.mysteryBox.chanceDeadlineMinutes || 60) * 60 * 1000));
                 const mbResendExpiresAt = new Date(realNowTime + ((config.mysteryBox.resendDeadlineMinutes || 60) * 60 * 1000));
                 
-                tx.set(db.collection('mystery_box_chances').doc(mbId), {
-                    id: mbId,
+                tx.set(db.collection('mystery_box_chances').doc(generatedMbId), {
+                    id: generatedMbId,
                     clientId: targetUid,
                     clientName: result.guestData.name,
                     clientDni: (result.guestData.dni || '').replace(/\D/g, ''),
                     clientPhone: result.guestData.phone,
-                    branchId: 'extension',
-                    cashierId: 'extension',
+                    branchId: metadata?.source || 'extension',
+                    cashierId: metadata?.source || 'extension',
                     amount: Number(finalAmount),
                     status: 'pending',
                     pointsWon: 0,
@@ -720,10 +884,14 @@ export default async function handler(req, res) {
                     qrScanned: false
                 });
                 result.mysteryBoxGenerated = true;
-                result.mysteryBoxId = mbId;
+                result.mysteryBoxId = generatedMbId;
                 result.showMysteryBoxAlert = true;
             }
         });
+
+        if (result.alreadyAwarded) {
+            return res.status(200).json(result);
+        }
 
         // 5.5 ACTUALIZAR METADATA DE VENCIMIENTOS (Cache)
         if (result.ok && points > 0) {
@@ -1131,5 +1299,298 @@ export default async function handler(req, res) {
         }
         console.error("assign-points error:", error);
         return res.status(500).json({ ok: false, error: error.message });
+    }
+}
+
+/**
+ * Revierte puntos acreditados por anulación de comprobante (POS wise-nobel).
+ * Reglas:
+ *  - Autenticado estrictamente con x-api-key.
+ *  - Idempotente por ventaId / historyId / idempotencyKey.
+ *  - Piso estricto en 0 (nunca saldo negativo).
+ *  - Sincroniza remainingPoints en points_history (FIFO/vencimientos),
+ *    accumulated_balance, historialPuntos, transactions, inbox y Caja Sorpresa pending.
+ */
+export async function reversePointsHandler(req, res, deps = {}) {
+    if (req.method === "OPTIONS") return res.status(204).end();
+    if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method Not Allowed" });
+
+    try {
+        const apiKey = req.headers?.["x-api-key"];
+        const expectedKey = deps.apiSecretKey !== undefined ? deps.apiSecretKey : process.env.API_SECRET_KEY;
+        if (!apiKey || !expectedKey || apiKey !== expectedKey) {
+            return res.status(401).json({ ok: false, error: "Unauthorized" });
+        }
+
+        const {
+            uid,
+            ventaId,
+            historyId,
+            idempotencyKey,
+            points,
+            amount,
+            concept,
+            mysteryBoxId,
+            simulatedDate
+        } = req.body || {};
+
+        if (!uid) return res.status(400).json({ ok: false, error: "Missing Target UID" });
+        const rawOpKey = String(idempotencyKey || ventaId || historyId || '').trim();
+        if (!rawOpKey) return res.status(400).json({ ok: false, error: "Missing ventaId or historyId" });
+
+        const db = deps.db || getDb();
+        const getEffDateFn = deps.getEffectiveDate || getEffectiveDate;
+        const updateExpFn = deps.updateNextExpirationDate || updateNextExpirationDate;
+
+        const now = await getEffDateFn(db, simulatedDate);
+        const safeOpKey = rawOpKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+        const safeVentaKey = ventaId ? String(ventaId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) : '';
+        const clientRef = db.collection("users").doc(uid);
+        const revRef = clientRef.collection("points_history").doc(`rev_${safeOpKey}`);
+
+        let txResult = null;
+        let clientInfo = null;
+
+        await db.runTransaction(async (tx) => {
+            const clientSnap = await tx.get(clientRef);
+            if (!clientSnap.exists) {
+                const err = new Error("Client not found");
+                err.statusCode = 404;
+                throw err;
+            }
+            const cData = clientSnap.data() || {};
+            clientInfo = {
+                name: cData.name || cData.nombre || 'Socio',
+                dni: cData.dni || '',
+                socioNumber: cData.socioNumber || cData.numeroSocio || cData.socio_number || ''
+            };
+
+            const revSnap = await tx.get(revRef);
+            if (revSnap.exists) {
+                const rData = revSnap.data() || {};
+                txResult = {
+                    ok: true,
+                    alreadyReversed: true,
+                    pointsReversed: Number(rData.pointsReversed || 0),
+                    targetPoints: Number(rData.targetPoints || 0),
+                    newBalance: Math.max(0, Number(cData.points ?? cData.puntos ?? 0) || 0),
+                    newAccumulatedBalance: Math.max(0, Number(cData.accumulated_balance ?? 0) || 0),
+                    mysteryBoxCancelled: Boolean(rData.mysteryBoxCancelled),
+                    reversalId: revRef.id
+                };
+                return;
+            }
+
+            const creditsSnap = await tx.get(
+                clientRef.collection("points_history").where("type", "==", "credit")
+            );
+            const creditDocs = creditsSnap.docs || [];
+
+            let origDoc = null;
+            if (historyId) {
+                origDoc = creditDocs.find((d) => d.id === historyId) || null;
+            }
+            if (!origDoc) {
+                const candidateIds = new Set([
+                    `ext_${safeOpKey}`,
+                    ...(safeVentaKey ? [`ext_wise-nobel_${safeVentaKey}`, `ext_${safeVentaKey}`] : [])
+                ]);
+                origDoc = creditDocs.find((d) => candidateIds.has(d.id)) || null;
+            }
+            if (!origDoc && ventaId) {
+                origDoc = creditDocs.find((d) => d.data()?.ventaId === ventaId) || null;
+            }
+
+            const origData = origDoc ? (origDoc.data() || {}) : null;
+            const mbIdCandidate = origData?.mysteryBoxId || mysteryBoxId || null;
+            let mbSnap = null;
+            if (mbIdCandidate) {
+                mbSnap = await tx.get(db.collection("mystery_box_chances").doc(String(mbIdCandidate)));
+            }
+
+            const currentPoints = Math.max(0, Number(cData.points ?? cData.puntos ?? 0) || 0);
+            const targetPoints = origData
+                ? Math.max(0, Number(origData.amount) || 0)
+                : Math.max(0, Math.round(Number(points) || 0));
+            const actualDeducted = Math.min(currentPoints, targetPoints);
+            const newBalance = Math.max(0, currentPoints - actualDeducted);
+
+            // Sincronizar lotes en points_history para FIFO y vencimientos
+            let remainingToDeductFromLots = actualDeducted;
+            if (origDoc) {
+                const oRem = Math.max(
+                    0,
+                    Number(origData.remainingPoints !== undefined ? origData.remainingPoints : (origData.amount || 0)) || 0
+                );
+                const deductOrig = Math.min(oRem, remainingToDeductFromLots);
+                const nextOrigRem = Math.max(0, oRem - deductOrig);
+                tx.update(origDoc.ref, {
+                    remainingPoints: nextOrigRem,
+                    status: nextOrigRem === 0 ? 'reversed' : (origData.status || 'partial_reversed'),
+                    reversedAt: admin.firestore.FieldValue.serverTimestamp(),
+                    reversedAmount: actualDeducted
+                });
+                remainingToDeductFromLots -= deductOrig;
+            }
+
+            if (remainingToDeductFromLots > 0) {
+                const activeOthers = creditDocs
+                    .filter((d) => {
+                        if (origDoc && d.id === origDoc.id) return false;
+                        const dData = d.data() || {};
+                        if (dData.status === 'expired' || dData.status === 'reversed') return false;
+                        const rem = Number(dData.remainingPoints !== undefined ? dData.remainingPoints : (dData.amount || 0)) || 0;
+                        return rem > 0;
+                    })
+                    .sort((a, b) => {
+                        const da = a.data()?.date?.toDate ? a.data().date.toDate().getTime() : new Date(a.data()?.date || 0).getTime();
+                        const dbTime = b.data()?.date?.toDate ? b.data().date.toDate().getTime() : new Date(b.data()?.date || 0).getTime();
+                        return dbTime - da;
+                    });
+
+                for (const lotDoc of activeOthers) {
+                    if (remainingToDeductFromLots <= 0) break;
+                    const lData = lotDoc.data() || {};
+                    const lRem = Math.max(0, Number(lData.remainingPoints !== undefined ? lData.remainingPoints : (lData.amount || 0)) || 0);
+                    const deduct = Math.min(lRem, remainingToDeductFromLots);
+                    const nextRem = Math.max(0, lRem - deduct);
+                    tx.update(lotDoc.ref, {
+                        remainingPoints: nextRem,
+                        lastReversalDate: admin.firestore.FieldValue.serverTimestamp()
+                    });
+                    remainingToDeductFromLots -= deduct;
+                }
+            }
+
+            // Ajustar accumulated_balance con piso en 0
+            const currentAcc = Math.max(0, Number(cData.accumulated_balance ?? 0) || 0);
+            let accReversal = 0;
+            if (origData && typeof origData.accumulatedDelta === 'number' && origData.accumulatedDelta > 0) {
+                accReversal = origData.accumulatedDelta;
+            } else if (origData && Number(origData.amount || 0) === 0 && Number(origData.moneySpent || 0) > 0) {
+                accReversal = Number(origData.moneySpent);
+            }
+            const newAcc = Math.max(0, currentAcc - accReversal);
+
+            const finalConcept = concept || (ventaId ? `Anulación comprobante #${ventaId}` : 'Anulación de comprobante');
+            const reversedMoneySpent = origData
+                ? Math.max(0, Number(origData.moneySpent || 0) || 0)
+                : Math.max(0, Number(amount || 0) || 0);
+
+            const legacyHist = Array.isArray(cData.historialPuntos) ? cData.historialPuntos : [];
+            const nextLegacyHist = [...legacyHist, {
+                fechaObtencion: admin.firestore.Timestamp.fromDate(now),
+                puntosObtenidos: -actualDeducted,
+                puntosDisponibles: 0,
+                diasCaducidad: 0,
+                origen: finalConcept,
+                estado: 'Anulado'
+            }].slice(-100);
+
+            tx.update(clientRef, {
+                points: newBalance,
+                puntos: newBalance,
+                accumulated_balance: newAcc,
+                accumulated_balance_updated_at: admin.firestore.FieldValue.serverTimestamp(),
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                historialPuntos: nextLegacyHist
+            });
+
+            let mbCancelled = false;
+            if (mbSnap && mbSnap.exists && mbSnap.data()?.status === 'pending') {
+                tx.update(mbSnap.ref, {
+                    status: 'cancelled',
+                    cancelledReason: 'void_reversal',
+                    cancelledAt: admin.firestore.FieldValue.serverTimestamp()
+                });
+                mbCancelled = true;
+            }
+
+            tx.set(revRef, {
+                amount: -actualDeducted,
+                targetPoints,
+                pointsReversed: actualDeducted,
+                moneySpent: -reversedMoneySpent,
+                type: 'debit',
+                reason: 'void_reversal',
+                concept: finalConcept,
+                ventaId: ventaId || null,
+                originalHistoryId: origDoc?.id || historyId || null,
+                mysteryBoxCancelled: mbCancelled,
+                balanceAfter: newBalance,
+                date: admin.firestore.Timestamp.fromDate(now),
+                createdAt: admin.firestore.FieldValue.serverTimestamp()
+            });
+
+            tx.set(db.collection('transactions').doc(), {
+                uid,
+                clientName: clientInfo.name,
+                socioNumber: clientInfo.socioNumber || 'N/A',
+                points: -actualDeducted,
+                amount: -reversedMoneySpent,
+                type: 'adjustment',
+                reason: 'void_reversal',
+                concept: finalConcept,
+                ventaId: ventaId || null,
+                date: admin.firestore.Timestamp.fromDate(now),
+                createdAt: admin.firestore.FieldValue.serverTimestamp()
+            });
+
+            if (actualDeducted > 0 || mbCancelled) {
+                let inboxBody = `Se ajustaron -${actualDeducted} puntos por ${finalConcept}. Saldo actual: ${newBalance} pts.`;
+                if (mbCancelled) {
+                    inboxBody += "\n\nLa Caja Sorpresa asociada a ese comprobante fue cancelada.";
+                }
+                tx.set(clientRef.collection('inbox').doc(), {
+                    title: 'Ajuste por Anulación ↩️',
+                    body: inboxBody,
+                    url: '/',
+                    type: 'pointsReversed',
+                    read: false,
+                    date: admin.firestore.FieldValue.serverTimestamp()
+                });
+            }
+
+            txResult = {
+                ok: true,
+                alreadyReversed: false,
+                pointsReversed: actualDeducted,
+                targetPoints,
+                newBalance,
+                newAccumulatedBalance: newAcc,
+                mysteryBoxCancelled: mbCancelled,
+                reversalId: revRef.id
+            };
+        });
+
+        if (txResult && !txResult.alreadyReversed) {
+            await updateExpFn(db, uid).catch((e) => console.error("Error updating expiration cache after reversal:", e));
+            try {
+                await db.collection('audit_logs').add({
+                    timestamp: admin.firestore.FieldValue.serverTimestamp(),
+                    type: 'points_reversal',
+                    status: 'success',
+                    summary: `Reversa por anulación: ${clientInfo?.name || uid} (Socio #${clientInfo?.socioNumber || 'N/A'}) - ${txResult.pointsReversed} pts descontados (Saldo: ${txResult.newBalance})`,
+                    details: [{
+                        userId: uid,
+                        userName: clientInfo?.name || 'Socio',
+                        ventaId: ventaId || null,
+                        pointsReversed: txResult.pointsReversed,
+                        targetPoints: txResult.targetPoints,
+                        balanceAfter: txResult.newBalance,
+                        mysteryBoxCancelled: txResult.mysteryBoxCancelled
+                    }],
+                    executor: req.headers?.["x-executor-role"] || 'pos-wise-nobel'
+                });
+            } catch (auditErr) {
+                console.error("Audit log error (reverse):", auditErr);
+            }
+        }
+
+        return res.status(200).json(txResult);
+    } catch (error) {
+        const status = error.statusCode || 500;
+        console.error("reverse-points error:", error);
+        return res.status(status).json({ ok: false, error: error.message });
     }
 }

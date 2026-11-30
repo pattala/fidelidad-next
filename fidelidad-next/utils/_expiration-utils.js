@@ -24,7 +24,7 @@ export async function updateNextExpirationDate(db, userId, referenceDate = null)
         const expirationMap = new Map();
         creditsSnap.docs.forEach(doc => {
             const data = doc.data();
-            if (data.status === 'expired') return;
+            if (data.status === 'expired' || data.status === 'reversed') return;
             const rem = data.remainingPoints !== undefined
                 ? Number(data.remainingPoints)
                 : Number(data.amount);

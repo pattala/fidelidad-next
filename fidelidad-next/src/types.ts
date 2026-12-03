@@ -332,4 +332,6 @@ export interface Prize {
     requiresMinimumPurchase?: boolean;
     minimumPurchaseAmount?: number;
     expirationDate?: string; // Fecha límite de canje (YYYY-MM-DD)
+    posType?: 'product' | 'voucher' | 'cost_only';
+    posSku?: string; // Código / EAN exacto del producto en POS
 }

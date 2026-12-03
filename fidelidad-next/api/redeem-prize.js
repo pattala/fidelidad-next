@@ -287,6 +287,8 @@ export default async function handler(req, res) {
                 prizeName: pData.name,
                 internalCost: Number(pData.internalCost) || 0,
                 redeemedValue: Number(pData.cashValue) || 0,
+                posType: pData.posType || '',
+                posSku: String(pData.posSku || '').trim(),
                 auditDetails: result.auditDetails || []
             };
 

@@ -270,7 +270,9 @@ export default async function handler(req, res) {
                     internalCost: Number(p.internalCost) || 0,
                     isInternal: p.isInternal || false,
                     requiresMinimumPurchase: p.requiresMinimumPurchase || false,
-                    minimumPurchaseAmount: p.minimumPurchaseAmount || 0
+                    minimumPurchaseAmount: p.minimumPurchaseAmount || 0,
+                    posType: p.posType || '',
+                    posSku: String(p.posSku || '').trim()
                 });
             });
 

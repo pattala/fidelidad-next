@@ -43,7 +43,9 @@ export const PrizesPage = () => {
         requiresMinimumPurchase: false,
         minimumPurchaseAmount: 0,
         expirationDate: '',
-        allowEmployeeOverride: false
+        allowEmployeeOverride: false,
+        posType: 'product' as 'product' | 'voucher' | 'cost_only',
+        posSku: ''
     };
     const [formData, setFormData] = useState(INITIAL_FORM);
 
@@ -71,12 +73,16 @@ export const PrizesPage = () => {
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        const payload = {
+            ...formData,
+            posSku: formData.posType === 'product' ? String(formData.posSku || '').trim() : ''
+        };
         try {
             if (editingPrize) {
-                await PrizeService.update(editingPrize.id, formData);
+                await PrizeService.update(editingPrize.id, payload);
                 toast.success('Premio actualizado');
             } else {
-                await PrizeService.create(formData);
+                await PrizeService.create(payload);
                 toast.success('Premio creado correctamente');
             }
             closeModal();
@@ -121,6 +127,9 @@ export const PrizesPage = () => {
 
     const openEditModal = (prize: Prize) => {
         if (isReadOnly) return;
+        const inferredPosType: 'product' | 'voucher' | 'cost_only' =
+            prize.posType ||
+            (/(voucher|descuento|\bdto\b|cupon|pesos|\$|off\b)/i.test(prize.name || '') ? 'voucher' : 'product');
         setEditingPrize(prize);
         setFormData({
             name: prize.name,
@@ -135,7 +144,9 @@ export const PrizesPage = () => {
             requiresMinimumPurchase: prize.requiresMinimumPurchase || false,
             minimumPurchaseAmount: prize.minimumPurchaseAmount || 0,
             expirationDate: prize.expirationDate || '',
-            allowEmployeeOverride: (prize as any).allowEmployeeOverride || false
+            allowEmployeeOverride: (prize as any).allowEmployeeOverride || false,
+            posType: inferredPosType,
+            posSku: prize.posSku || ''
         });
         setIsModalOpen(true);
     };
@@ -348,16 +359,47 @@ export const PrizesPage = () => {
                                             </div>
                                             <div className="flex flex-col">
                                                 <p className="font-bold text-gray-800">{prize.name}</p>
-                                                {prize.isInternal && (
-                                                    <span className="bg-blue-100 text-blue-700 text-[10px] font-black px-2 py-0.5 rounded flex items-center gap-1 uppercase mt-1 w-max">
-                                                        <Shield size={10} /> Test
-                                                    </span>
-                                                )}
-                                                {prize.requiresMinimumPurchase && (
-                                                    <span className="bg-orange-100 text-orange-700 text-[10px] font-black px-2 py-0.5 rounded flex items-center gap-1 uppercase mt-1 w-max">
-                                                        <ShoppingBag size={10} /> Compra Min: ${prize.minimumPurchaseAmount?.toLocaleString('es-AR')}
-                                                    </span>
-                                                )}
+                                                <div className="flex flex-wrap gap-1 mt-1">
+                                                    {prize.isInternal && (
+                                                        <span className="bg-blue-100 text-blue-700 text-[10px] font-black px-2 py-0.5 rounded flex items-center gap-1 uppercase w-max">
+                                                            <Shield size={10} /> Test
+                                                        </span>
+                                                    )}
+                                                    {prize.requiresMinimumPurchase && (
+                                                        <span className="bg-orange-100 text-orange-700 text-[10px] font-black px-2 py-0.5 rounded flex items-center gap-1 uppercase w-max">
+                                                            <ShoppingBag size={10} /> Compra Min: ${prize.minimumPurchaseAmount?.toLocaleString('es-AR')}
+                                                        </span>
+                                                    )}
+                                                    {(() => {
+                                                        const effType = prize.posType || (/(voucher|descuento|\bdto\b|cupon|pesos|\$|off\b)/i.test(prize.name || '') ? 'voucher' : 'product');
+                                                        if (effType === 'voucher') {
+                                                            return (
+                                                                <span className="bg-indigo-100 text-indigo-800 text-[10px] font-black px-2 py-0.5 rounded uppercase w-max">
+                                                                    🎟️ POS: Voucher ($)
+                                                                </span>
+                                                            );
+                                                        }
+                                                        if (effType === 'cost_only') {
+                                                            return (
+                                                                <span className="bg-slate-100 text-slate-700 text-[10px] font-black px-2 py-0.5 rounded uppercase w-max">
+                                                                    🧾 POS: Sin stock
+                                                                </span>
+                                                            );
+                                                        }
+                                                        if (prize.posSku && String(prize.posSku).trim()) {
+                                                            return (
+                                                                <span className="bg-emerald-100 text-emerald-800 text-[10px] font-black px-2 py-0.5 rounded uppercase w-max">
+                                                                    📦 SKU POS: {prize.posSku}
+                                                                </span>
+                                                            );
+                                                        }
+                                                        return (
+                                                            <span className="bg-amber-100 text-amber-800 text-[10px] font-black px-2 py-0.5 rounded uppercase w-max">
+                                                                ⚠️ Falta SKU POS
+                                                            </span>
+                                                        );
+                                                    })()}
+                                                </div>
                                             </div>
                                         </div>
                                     </td>
@@ -477,7 +519,8 @@ export const PrizesPage = () => {
                                                     internalCost: costVal,
                                                     stock: suggestedStock > 0 ? suggestedStock : 50,
                                                     requiresMinimumPurchase: requiresMin,
-                                                    minimumPurchaseAmount: minAmt
+                                                    minimumPurchaseAmount: minAmt,
+                                                    posType: isVoucher ? 'voucher' : 'product'
                                                 }));
                                                 toast.success(`Cargado: ${nivel.nombre}`);
                                             }
@@ -579,6 +622,45 @@ export const PrizesPage = () => {
                                     </div>
                                     <p className="text-[10px] text-gray-400 mt-1 ml-1">Costo de insumos de cocina.</p>
                                 </div>
+                            </div>
+
+                            {/* Vinculación POS (Tipo y SKU exacto) */}
+                            <div className="p-4 bg-emerald-50/70 rounded-xl border border-emerald-200 space-y-3">
+                                <div className="flex items-center justify-between gap-2">
+                                    <label className="block text-xs font-black uppercase tracking-wider text-emerald-900">
+                                        🔗 Vinculación con Caja / POS
+                                    </label>
+                                    <span className="text-[10px] font-bold text-emerald-700">Stock y Costos</span>
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-bold text-gray-700 mb-1">Cómo se canjea en el POS</label>
+                                    <select
+                                        className="w-full rounded-lg border border-emerald-200 bg-white px-3 py-2 text-sm font-bold text-gray-800 outline-none focus:ring-2 focus:ring-emerald-200"
+                                        value={formData.posType}
+                                        onChange={e => setFormData({ ...formData, posType: e.target.value as 'product' | 'voucher' | 'cost_only' })}
+                                    >
+                                        <option value="product">📦 Producto del Inventario (usa SKU exacto del POS)</option>
+                                        <option value="voucher">🎟️ Voucher / Descuento en $ sobre el ticket</option>
+                                        <option value="cost_only">🧾 Premio sin baja física de stock (solo costo)</option>
+                                    </select>
+                                </div>
+                                {formData.posType === 'product' && (
+                                    <div>
+                                        <label className="block text-xs font-bold text-gray-700 mb-1">
+                                            SKU / Código del Producto en el POS
+                                        </label>
+                                        <input
+                                            type="text"
+                                            placeholder="Ej: NOQ500, CHS o Código de Barras EAN"
+                                            className="w-full rounded-lg border border-emerald-300 bg-white px-3 py-2 text-sm font-mono font-bold text-emerald-950 outline-none focus:ring-2 focus:ring-emerald-200"
+                                            value={formData.posSku}
+                                            onChange={e => setFormData({ ...formData, posSku: e.target.value })}
+                                        />
+                                        <p className="text-[10px] text-emerald-800 mt-1">
+                                            Debe coincidir con el campo <b>Código</b>, <b>EAN</b> o ID del inventario del POS. Al cobrar, descuenta -1 unidad y suma su costo en <b>Gasto x Club Fidelidad</b> sin posibilidad de error en caja.
+                                        </p>
+                                    </div>
+                                )}
                             </div>
 
 

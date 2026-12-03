@@ -9,6 +9,27 @@ import { TimeService } from '../../../services/timeService';
 
 import { useAdminAuth } from '../contexts/AdminAuthContext';
 
+function parsePosSkus(rawSkus?: string[] | null, rawSingleSku?: string | null): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const pushToken = (raw?: string | null) => {
+        String(raw || '')
+            .split(/[,;\n\r]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .forEach((sku) => {
+                const key = sku.toUpperCase();
+                if (!seen.has(key)) {
+                    seen.add(key);
+                    out.push(sku);
+                }
+            });
+    };
+    if (Array.isArray(rawSkus)) rawSkus.forEach(pushToken);
+    if (rawSingleSku) pushToken(rawSingleSku);
+    return out;
+}
+
 export const PrizesPage = () => {
     const { isReadOnly } = useAdminAuth();
     const [prizes, setPrizes] = useState<Prize[]>([]);
@@ -45,9 +66,37 @@ export const PrizesPage = () => {
         expirationDate: '',
         allowEmployeeOverride: false,
         posType: 'product' as 'product' | 'voucher' | 'cost_only',
-        posSku: ''
+        posSku: '',
+        posSkus: [] as string[],
+        skuDraft: ''
     };
     const [formData, setFormData] = useState(INITIAL_FORM);
+
+    const addDraftSkus = (rawOverride?: string) => {
+        const text = rawOverride !== undefined ? rawOverride : formData.skuDraft;
+        if (!String(text || '').trim()) return;
+        setFormData((prev) => {
+            const nextSkus = parsePosSkus([...prev.posSkus, text], '');
+            return {
+                ...prev,
+                posSkus: nextSkus,
+                posSku: nextSkus[0] || '',
+                skuDraft: ''
+            };
+        });
+    };
+
+    const removeSkuFromForm = (skuToRemove: string) => {
+        const key = skuToRemove.trim().toUpperCase();
+        setFormData((prev) => {
+            const nextSkus = prev.posSkus.filter((s) => s.trim().toUpperCase() !== key);
+            return {
+                ...prev,
+                posSkus: nextSkus,
+                posSku: nextSkus[0] || ''
+            };
+        });
+    };
 
     const fetchPrizes = async () => {
         setIsUpdating(true);
@@ -73,9 +122,14 @@ export const PrizesPage = () => {
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        const { skuDraft, ...cleanForm } = formData;
+        const finalSkus = formData.posType === 'product'
+            ? parsePosSkus([...formData.posSkus, skuDraft], '')
+            : [];
         const payload = {
-            ...formData,
-            posSku: formData.posType === 'product' ? String(formData.posSku || '').trim() : ''
+            ...cleanForm,
+            posSkus: finalSkus,
+            posSku: finalSkus[0] || ''
         };
         try {
             if (editingPrize) {
@@ -130,6 +184,7 @@ export const PrizesPage = () => {
         const inferredPosType: 'product' | 'voucher' | 'cost_only' =
             prize.posType ||
             (/(voucher|descuento|\bdto\b|cupon|pesos|\$|off\b)/i.test(prize.name || '') ? 'voucher' : 'product');
+        const loadedSkus = parsePosSkus(prize.posSkus, prize.posSku);
         setEditingPrize(prize);
         setFormData({
             name: prize.name,
@@ -146,7 +201,9 @@ export const PrizesPage = () => {
             expirationDate: prize.expirationDate || '',
             allowEmployeeOverride: (prize as any).allowEmployeeOverride || false,
             posType: inferredPosType,
-            posSku: prize.posSku || ''
+            posSku: loadedSkus[0] || '',
+            posSkus: loadedSkus,
+            skuDraft: ''
         });
         setIsModalOpen(true);
     };
@@ -386,10 +443,11 @@ export const PrizesPage = () => {
                                                                 </span>
                                                             );
                                                         }
-                                                        if (prize.posSku && String(prize.posSku).trim()) {
+                                                        const skuList = parsePosSkus(prize.posSkus, prize.posSku);
+                                                        if (skuList.length > 0) {
                                                             return (
-                                                                <span className="bg-emerald-100 text-emerald-800 text-[10px] font-black px-2 py-0.5 rounded uppercase w-max">
-                                                                    📦 SKU POS: {prize.posSku}
+                                                                <span className="bg-emerald-100 text-emerald-800 text-[10px] font-black px-2 py-0.5 rounded uppercase w-max max-w-[260px] truncate" title={`SKUs vinculados: ${skuList.join(', ')}`}>
+                                                                    📦 {skuList.length > 1 ? `${skuList.length} SKUs: ${skuList.join(', ')}` : `SKU POS: ${skuList[0]}`}
                                                                 </span>
                                                             );
                                                         }
@@ -645,19 +703,61 @@ export const PrizesPage = () => {
                                     </select>
                                 </div>
                                 {formData.posType === 'product' && (
-                                    <div>
-                                        <label className="block text-xs font-bold text-gray-700 mb-1">
-                                            SKU / Código del Producto en el POS
+                                    <div className="space-y-2">
+                                        <label className="block text-xs font-bold text-gray-700">
+                                            SKUs / Códigos del Producto en el POS (1 o más variantes)
                                         </label>
-                                        <input
-                                            type="text"
-                                            placeholder="Ej: NOQ500, CHS o Código de Barras EAN"
-                                            className="w-full rounded-lg border border-emerald-300 bg-white px-3 py-2 text-sm font-mono font-bold text-emerald-950 outline-none focus:ring-2 focus:ring-emerald-200"
-                                            value={formData.posSku}
-                                            onChange={e => setFormData({ ...formData, posSku: e.target.value })}
-                                        />
-                                        <p className="text-[10px] text-emerald-800 mt-1">
-                                            Debe coincidir con el campo <b>Código</b>, <b>EAN</b> o ID del inventario del POS. Al cobrar, descuenta -1 unidad y suma su costo en <b>Gasto x Club Fidelidad</b> sin posibilidad de error en caja.
+                                        <div className="flex gap-2">
+                                            <input
+                                                type="text"
+                                                placeholder="Ej: NOQ-PAPA o pegá varios separados por coma"
+                                                className="flex-1 rounded-lg border border-emerald-300 bg-white px-3 py-2 text-sm font-mono font-bold text-emerald-950 outline-none focus:ring-2 focus:ring-emerald-200"
+                                                value={formData.skuDraft}
+                                                onChange={e => setFormData({ ...formData, skuDraft: e.target.value })}
+                                                onKeyDown={e => {
+                                                    if (e.key === 'Enter' || e.key === ',') {
+                                                        e.preventDefault();
+                                                        addDraftSkus();
+                                                    }
+                                                }}
+                                                onBlur={() => addDraftSkus()}
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={() => addDraftSkus()}
+                                                className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-black flex items-center gap-1 shrink-0 transition"
+                                            >
+                                                <Plus size={14} /> Agregar
+                                            </button>
+                                        </div>
+
+                                        {formData.posSkus.length > 0 ? (
+                                            <div className="flex flex-wrap gap-1.5 pt-1">
+                                                {formData.posSkus.map((sku) => (
+                                                    <span
+                                                        key={sku}
+                                                        className="inline-flex items-center gap-1.5 bg-white border border-emerald-300 text-emerald-900 font-mono text-xs font-black px-2.5 py-1 rounded-lg shadow-sm"
+                                                    >
+                                                        <span>📦 {sku}</span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => removeSkuFromForm(sku)}
+                                                            className="text-rose-500 hover:text-rose-700 rounded-full hover:bg-rose-50 p-0.5 transition"
+                                                            title={`Quitar ${sku}`}
+                                                        >
+                                                            <X size={12} />
+                                                        </button>
+                                                    </span>
+                                                ))}
+                                            </div>
+                                        ) : (
+                                            <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                                                ⚠️ Sin SKUs cargados: el POS solo vincula por código exacto (nunca por similitud de nombre). Agregá al menos un SKU para habilitar el canje.
+                                            </p>
+                                        )}
+
+                                        <p className="text-[10px] text-emerald-800">
+                                            Debe coincidir con el campo <b>Código</b>, <b>EAN</b> o ID del inventario POS. Si cargás <b>1 SKU</b> se canjea directo; si cargás <b>varios SKUs</b> (sabores/variantes), el cajero elige solo entre esas variantes exactas.
                                         </p>
                                     </div>
                                 )}

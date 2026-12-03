@@ -6,6 +6,7 @@ import admin from "firebase-admin";
 import { sendNotificationInternal } from "./notifications.js";
 import { updateNextExpirationDate } from "../utils/_expiration-utils.js";
 import { getEffectiveDate, isInsideTimeWindow } from "../utils/timeUtils.js";
+import { extractPosSkus } from "../utils/skuUtils.js";
 
 // ---------- Firebase Admin ----------
 function initFirebaseAdmin() {
@@ -277,6 +278,7 @@ export default async function handler(req, res) {
                 read: false
             });
 
+            const posSkus = extractPosSkus(pData);
             result = {
                 ok: true,
                 pointsRedeemed: pointsNeeded,
@@ -288,7 +290,8 @@ export default async function handler(req, res) {
                 internalCost: Number(pData.internalCost) || 0,
                 redeemedValue: Number(pData.cashValue) || 0,
                 posType: pData.posType || '',
-                posSku: String(pData.posSku || '').trim(),
+                posSku: posSkus[0] || '',
+                posSkus,
                 auditDetails: result.auditDetails || []
             };
 

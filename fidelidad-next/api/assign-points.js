@@ -6,6 +6,7 @@
 import admin from "firebase-admin";
 import { updateNextExpirationDate, getValidityDays } from "../utils/_expiration-utils.js";
 import { getEffectiveDate, getTrueEffectiveDate, isInsideTimeWindow } from "../utils/timeUtils.js";
+import { extractPosSkus } from "../utils/skuUtils.js";
 
 // ---------- Firebase Admin ----------
 function initFirebaseAdmin() {
@@ -259,6 +260,7 @@ export default async function handler(req, res) {
             const prizeSnap = await db.collection('prizes').where('active', '==', true).get();
             prizeSnap.forEach(doc => {
                 const p = doc.data();
+                const posSkus = extractPosSkus(p);
                 activePrizes.push({
                     id: doc.id,
                     name: p.name,
@@ -272,7 +274,8 @@ export default async function handler(req, res) {
                     requiresMinimumPurchase: p.requiresMinimumPurchase || false,
                     minimumPurchaseAmount: p.minimumPurchaseAmount || 0,
                     posType: p.posType || '',
-                    posSku: String(p.posSku || '').trim()
+                    posSku: posSkus[0] || '',
+                    posSkus
                 });
             });
 

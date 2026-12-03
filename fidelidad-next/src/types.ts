@@ -333,5 +333,6 @@ export interface Prize {
     minimumPurchaseAmount?: number;
     expirationDate?: string; // Fecha límite de canje (YYYY-MM-DD)
     posType?: 'product' | 'voucher' | 'cost_only';
-    posSku?: string; // Código / EAN exacto del producto en POS
+    posSku?: string; // Código / EAN principal del producto en POS (compatibilidad)
+    posSkus?: string[]; // Lista de SKUs / códigos de variantes válidas para el canje en POS
 }

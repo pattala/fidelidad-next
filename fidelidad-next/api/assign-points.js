@@ -87,6 +87,238 @@ export function filterAndRankClients(docsList, rawQuery, maxResults = 15) {
     return scored.slice(0, maxResults).map((s) => s.client);
 }
 
+export async function buildClubFinancialMetrics(db, queryParams = {}) {
+    const [configSnap, prizesSnap, usersSnap, effectiveNow] = await Promise.all([
+        db.collection('config').doc('general').get(),
+        db.collection('prizes').where('active', '==', true).get(),
+        db.collection('users')
+            .select('role', 'name', 'nombre', 'dni', 'source', 'points', 'puntos', 'expirationDetails', 'nextExpirationDate', 'nextExpirationAmount')
+            .get(),
+        getEffectiveDate(db, queryParams?.simulatedDate)
+    ]);
+
+    const configData = configSnap.exists ? (configSnap.data() || {}) : {};
+    const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const round1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
+
+    const manualPointValue = Number(configData.pointValue) || 10;
+    const calcMethod = configData.pointCalculationMethod || (configData.useAutomaticPointValue ? 'average' : 'manual');
+    const pointValueBudget = Number(configData.pointValueBudget) || 0;
+
+    let totalRatio = 0;
+    let totalCostRatio = 0;
+    let prizeCount = 0;
+    prizesSnap.forEach((d) => {
+        const p = d.data() || {};
+        if (Number(p.cashValue) > 0 && Number(p.pointsRequired) >= 1) {
+            totalRatio += Number(p.cashValue) / Number(p.pointsRequired);
+            const prizeCost = Number(p.internalCost) > 0 ? Number(p.internalCost) : Number(p.cashValue);
+            totalCostRatio += prizeCost / Number(p.pointsRequired);
+            prizeCount++;
+        }
+    });
+
+    const pointValueReal = prizeCount > 0 ? round2(totalRatio / prizeCount) : manualPointValue;
+    const pointCostValueReal = prizeCount > 0 ? round2(totalCostRatio / prizeCount) : round2(pointValueReal * 0.35);
+
+    // Fecha actual efectiva en Argentina (YYYY-MM-DD)
+    const arNowStr = effectiveNow.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+    const startOfTodayMs = new Date(`${arNowStr}T00:00:00-03:00`).getTime();
+    const next30DateObj = new Date(startOfTodayMs + 30 * 86400000);
+    const next30Str = next30DateObj.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+
+    const toArDateStr = (rawVal) => {
+        if (!rawVal) return '';
+        if (typeof rawVal === 'string') return rawVal.slice(0, 10);
+        const d = typeof rawVal.toDate === 'function' ? rawVal.toDate() : new Date(rawVal);
+        if (isNaN(d.getTime())) return '';
+        return d.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+    };
+
+    let totalClients = 0;
+    let pwaClients = 0;
+    let localClients = 0;
+    let clientsWithBalance = 0;
+    let rawSystemPoints = 0;
+    let virtualExpiredPoints = 0;
+    let expiring30DaysPoints = 0;
+    let expiring30DaysUsers = 0;
+
+    usersSnap.forEach((docSnap) => {
+        const u = docSnap.data() || {};
+        if (u.role === 'admin') return;
+        const hasIdentity = Boolean(u.name || u.nombre || u.dni || u.points !== undefined || u.puntos !== undefined);
+        if (!hasIdentity) return;
+
+        totalClients++;
+        if (u.source === 'pwa') pwaClients++;
+        else localClients++;
+
+        const userPts = Math.max(0, Number(u.points ?? u.puntos ?? 0));
+        rawSystemPoints += userPts;
+
+        let expiredForUser = 0;
+        let userExp30 = 0;
+
+        if (Array.isArray(u.expirationDetails) && u.expirationDetails.length > 0) {
+            u.expirationDetails.forEach((item) => {
+                if (!item || !(Number(item.points) > 0)) return;
+                const dStr = toArDateStr(item.date);
+                if (!dStr) return;
+                if (dStr < arNowStr) {
+                    expiredForUser += Number(item.points);
+                } else if (dStr <= next30Str) {
+                    userExp30 += Number(item.points);
+                }
+            });
+            expiredForUser = Math.min(userPts, expiredForUser);
+            virtualExpiredPoints += expiredForUser;
+            const activePts = Math.max(0, userPts - expiredForUser);
+            userExp30 = Math.min(activePts, userExp30);
+            if (activePts > 0) clientsWithBalance++;
+        } else {
+            const activePts = userPts;
+            if (activePts > 0) clientsWithBalance++;
+            if (u.nextExpirationDate && Number(u.nextExpirationAmount || 0) > 0) {
+                const nextStr = String(u.nextExpirationDate).slice(0, 10);
+                if (nextStr >= arNowStr && nextStr <= next30Str) {
+                    userExp30 = Math.min(activePts, Number(u.nextExpirationAmount || 0));
+                }
+            }
+        }
+
+        if (userExp30 > 0) {
+            expiring30DaysPoints += userExp30;
+            expiring30DaysUsers++;
+        }
+    });
+
+    const circulatingPoints = Math.max(0, Math.round(rawSystemPoints - virtualExpiredPoints));
+
+    let rawPV = manualPointValue;
+    if (calcMethod === 'average') rawPV = pointValueReal;
+    else if (calcMethod === 'budget' && rawSystemPoints > 0) rawPV = pointValueBudget / rawSystemPoints;
+
+    const effectivePV = round2(rawPV);
+    const effectiveCostPV = round2(calcMethod === 'manual' ? round2(effectivePV * 0.35) : pointCostValueReal);
+
+    const circulatingValueList = Math.round(circulatingPoints * effectivePV);
+    const circulatingValueCost = Math.round(circulatingPoints * effectiveCostPV);
+    const expiring30DaysValueList = Math.round(expiring30DaysPoints * effectivePV);
+    const expiring30DaysValueCost = Math.round(expiring30DaysPoints * effectiveCostPV);
+
+    const validIsoDate = (val) => (/^\d{4}-\d{2}-\d{2}$/.test(String(val || '').trim()) ? String(val).trim() : '');
+    const defaultStartStr = new Date(startOfTodayMs - 30 * 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+    const desdeStr = validIsoDate(queryParams?.desde) || defaultStartStr;
+    const hastaStr = validIsoDate(queryParams?.hasta) || arNowStr;
+
+    let emittedPoints = 0;
+    let emittedOps = 0;
+    let redeemedPoints = 0;
+    let redeemedOps = 0;
+    let expiredPoints = 0;
+    let reversedPoints = 0;
+    let redeemedMoney = 0;
+    let redeemedCost = 0;
+    let memberSpend = 0;
+    let historyQueryOk = true;
+
+    try {
+        const rangeStart = new Date(`${desdeStr}T00:00:00-03:00`);
+        const rangeEnd = new Date(`${hastaStr}T23:59:59.999-03:00`);
+        const histSnap = await db.collectionGroup('points_history')
+            .where('date', '>=', admin.firestore.Timestamp.fromDate(rangeStart))
+            .where('date', '<=', admin.firestore.Timestamp.fromDate(rangeEnd))
+            .get();
+
+        histSnap.forEach((docSnap) => {
+            const d = docSnap.data() || {};
+            const absPts = Math.abs(Number(d.amount || 0));
+            const concept = String(d.concept || '').toLowerCase();
+
+            if (d.type === 'credit') {
+                if (d.status === 'reversed') return;
+                emittedPoints += absPts;
+                emittedOps++;
+                memberSpend += Math.max(0, Number(d.moneySpent || 0));
+                return;
+            }
+
+            if (d.type === 'debit') {
+                const isExp = d.isExpirationAdjustment === true || concept.includes('vencimiento') || concept.includes('vencidos') || concept.includes('vencieron');
+                if (isExp) {
+                    expiredPoints += absPts;
+                    return;
+                }
+                const isRev = d.reason === 'void_reversal' || concept.startsWith('anulación') || concept.startsWith('anulacion');
+                if (isRev) {
+                    reversedPoints += absPts;
+                    return;
+                }
+                redeemedPoints += absPts;
+                redeemedOps++;
+                const val = Number(d.redeemedValue || 0) > 0 ? Number(d.redeemedValue) : (absPts * effectivePV);
+                const costRatio = effectivePV > 0 ? (effectiveCostPV / effectivePV) : 0.35;
+                const costVal = Number(d.internalCost || 0) > 0 ? Number(d.internalCost) : Math.round(val * costRatio);
+                redeemedMoney += val;
+                redeemedCost += costVal;
+            }
+        });
+    } catch (histErr) {
+        historyQueryOk = false;
+        console.warn('[buildClubFinancialMetrics] Error consultando points_history:', histErr.message);
+    }
+
+    const redemptionRatePct = emittedPoints > 0 ? round1((redeemedPoints / emittedPoints) * 100) : 0;
+    const breakageRatePct = emittedPoints > 0 ? round1((expiredPoints / emittedPoints) * 100) : 0;
+    const breakageSavingsCost = Math.round(expiredPoints * effectiveCostPV);
+
+    return {
+        generatedAt: new Date().toISOString(),
+        todayStr: arNowStr,
+        pwaUrl: String(configData?.contact?.pwaUrl || '').trim(),
+        pointsMoneyBase: Number(configData.pointsMoneyBase) || 100,
+        pointsPerPeso: Number(configData.pointsPerPeso) || 1,
+        calcMethod,
+        pointValue: effectivePV,
+        pointCostValue: effectiveCostPV,
+        pointValueReal,
+        pointCostValueReal,
+        clients: {
+            total: totalClients,
+            pwa: pwaClients,
+            local: localClients,
+            withBalance: clientsWithBalance
+        },
+        liability: {
+            circulatingPoints,
+            circulatingValueList,
+            circulatingValueCost,
+            expiring30DaysPoints,
+            expiring30DaysUsers,
+            expiring30DaysValueList,
+            expiring30DaysValueCost
+        },
+        period: {
+            desde: desdeStr,
+            hasta: hastaStr,
+            historyQueryOk,
+            emittedPoints: Math.round(emittedPoints),
+            emittedOps,
+            redeemedPoints: Math.round(redeemedPoints),
+            redeemedOps,
+            expiredPoints: Math.round(expiredPoints),
+            reversedPoints: Math.round(reversedPoints),
+            redeemedMoney: Math.round(redeemedMoney),
+            redeemedCost: Math.round(redeemedCost),
+            memberSpend: Math.round(memberSpend),
+            redemptionRatePct,
+            breakageRatePct,
+            breakageSavingsCost
+        }
+    };
+}
+
 // ---------- Handler ----------
 export default async function handler(req, res) {
     if (req.method === "OPTIONS") return res.status(204).end();
@@ -103,6 +335,10 @@ export default async function handler(req, res) {
             }
 
             const qTrim = String(q || '').trim();
+            if (qTrim === '__metrics__') {
+                const metrics = await buildClubFinancialMetrics(db, req.query || {});
+                return res.status(200).json({ ok: true, metrics });
+            }
             const isPrefetchConfig = qTrim === '__cfg__';
             if (!isPrefetchConfig && qTrim.length < 3) return res.status(200).json({ ok: true, clients: [] });
 
@@ -282,6 +518,8 @@ export default async function handler(req, res) {
             return res.status(200).json({
                 ok: true,
                 clients: Array.from(results.values()),
+                pwaUrl: String(configData?.contact?.pwaUrl || '').trim(),
+                pointValue: Number(configData.pointValue) || 10,
                 pointsMoneyBase,
                 pointsPerPeso,
                 discountRecoveryRatio: Number(configData.discountRecoveryRatio) || 0,

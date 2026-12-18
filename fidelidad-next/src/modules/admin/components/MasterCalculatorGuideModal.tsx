@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { HelpCircle, X, BookOpen, Grid, Sparkles, CheckCircle, AlertTriangle, TrendingUp, Receipt } from 'lucide-react';
+import { HelpCircle, X, BookOpen, Grid, Sparkles, CheckCircle, AlertTriangle, TrendingUp, Receipt, Trash2 } from 'lucide-react';
 
 interface MasterCalculatorGuideModalProps {
     isOpen: boolean;
@@ -104,6 +104,7 @@ interface MarginMatrixRow {
     custom?: boolean;
 }
 
+const samePct = (a: number, b: number) => Math.abs(a - b) < 0.01;
 const suggestSafeFactor = (margen: number) => (margen >= 55 ? 4 : margen >= 45 ? 5 : 6);
 
 const MARGIN_MATRIX_ROWS: MarginMatrixRow[] = [
@@ -144,18 +145,29 @@ export const MasterCalculatorGuideModal = ({
     const [storyMargin, setStoryMargin] = useState<number>(40);
     const [finalAMinBuy, setFinalAMinBuy] = useState<number>(7500);
     const [customMargins, setCustomMargins] = useState<number[]>([]);
+    const [hiddenMargins, setHiddenMargins] = useState<number[]>([]);
     const [newMarginDraft, setNewMarginDraft] = useState<string>('');
 
     const handleAddCustomMargin = () => {
         const parsed = parseFloat(newMarginDraft.replace(',', '.'));
         if (Number.isNaN(parsed)) return;
         const clean = Math.min(95, Math.max(5, Number(parsed.toFixed(2))));
-        const existsInBase = MARGIN_MATRIX_ROWS.some((r) => Math.abs(r.margen - clean) < 0.01);
-        const existsInCustom = customMargins.some((m) => Math.abs(m - clean) < 0.01);
+        setHiddenMargins((prev) => prev.filter((m) => !samePct(m, clean)));
+        const existsInBase = MARGIN_MATRIX_ROWS.some((r) => samePct(r.margen, clean));
+        const existsInCustom = customMargins.some((m) => samePct(m, clean));
         if (!existsInBase && !existsInCustom) {
             setCustomMargins((prev) => [...prev, clean]);
         }
         setNewMarginDraft('');
+    };
+
+    const handleDeleteMatrixRow = (margen: number) => {
+        setCustomMargins((prev) => prev.filter((m) => !samePct(m, margen)));
+        const isBase = MARGIN_MATRIX_ROWS.some((r) => samePct(r.margen, margen));
+        const isLoadedCalc = margenBruto > 0 && samePct(margenBruto, margen);
+        if (isBase || isLoadedCalc) {
+            setHiddenMargins((prev) => (prev.some((m) => samePct(m, margen)) ? prev : [...prev, margen]));
+        }
     };
 
     if (!isOpen) return null;
@@ -343,10 +355,10 @@ export const MasterCalculatorGuideModal = ({
                     )}
 
                     {tab === 'matriz' && (() => {
-                        const matrixRows: MarginMatrixRow[] = [...MARGIN_MATRIX_ROWS];
+                        const candidates: MarginMatrixRow[] = [...MARGIN_MATRIX_ROWS];
                         customMargins.forEach((m) => {
-                            if (!matrixRows.some((r) => Math.abs(r.margen - m) < 0.01)) {
-                                matrixRows.push({
+                            if (!candidates.some((r) => samePct(r.margen, m))) {
+                                candidates.push({
                                     margen: m,
                                     etiqueta: 'Agregado por vos',
                                     factorSugerido: suggestSafeFactor(m),
@@ -354,14 +366,16 @@ export const MasterCalculatorGuideModal = ({
                                 });
                             }
                         });
-                        if (margenBruto > 0 && !matrixRows.some((r) => Math.abs(r.margen - margenBruto) < 0.01)) {
-                            matrixRows.push({
+                        if (margenBruto > 0 && !candidates.some((r) => samePct(r.margen, margenBruto))) {
+                            candidates.push({
                                 margen: margenBruto,
                                 etiqueta: 'Cargado en calculadora',
                                 factorSugerido: suggestSafeFactor(margenBruto)
                             });
                         }
-                        matrixRows.sort((a, b) => a.margen - b.margen);
+                        const matrixRows = candidates
+                            .filter((r) => !hiddenMargins.some((h) => samePct(h, r.margen)))
+                            .sort((a, b) => a.margen - b.margen);
 
                         return (
                         <div className="space-y-6">
@@ -399,6 +413,24 @@ export const MasterCalculatorGuideModal = ({
                                                 + Agregar
                                             </button>
                                         </div>
+                                        {customMargins.length > 0 && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setCustomMargins([])}
+                                                className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] transition-colors"
+                                            >
+                                                Limpiar pruebas
+                                            </button>
+                                        )}
+                                        {hiddenMargins.length > 0 && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setHiddenMargins([])}
+                                                className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold text-[11px] transition-colors"
+                                            >
+                                                Restaurar base
+                                            </button>
+                                        )}
                                         <div className="flex items-center gap-1">
                                             <span className="text-slate-500 font-bold">Factor:</span>
                                             {[4, 5, 6, 7, 8].map((f) => (
@@ -428,12 +460,25 @@ export const MasterCalculatorGuideModal = ({
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-slate-100">
-                                            {matrixRows.map((row) => {
+                                            {matrixRows.length === 0 ? (
+                                                <tr className="bg-white">
+                                                    <td colSpan={6} className="p-6 text-center text-slate-500">
+                                                        No hay casos en la tabla.{' '}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setHiddenMargins([])}
+                                                            className="font-black text-indigo-600 hover:underline ml-1"
+                                                        >
+                                                            Restaurar casos base
+                                                        </button>
+                                                    </td>
+                                                </tr>
+                                            ) : matrixRows.map((row) => {
                                                 const cost = Number((100 - row.margen).toFixed(2));
                                                 const eq = 100 / row.margen;
                                                 const spend = 2000 * umbralMultiplicador;
                                                 const roiAtCurrent = (spend - 2000) - (spend * (cost / 100));
-                                                const isCurrent = Math.abs(margenBruto - row.margen) < 0.01;
+                                                const isCurrent = samePct(margenBruto, row.margen);
                                                 return (
                                                     <tr key={row.margen} className={isCurrent ? 'bg-indigo-50/70' : row.destacado ? 'bg-amber-50/40' : 'bg-white'}>
                                                         <td className="p-3 font-black text-slate-900">
@@ -454,23 +499,21 @@ export const MasterCalculatorGuideModal = ({
                                                             </span>
                                                         </td>
                                                         <td className="p-3 text-right">
-                                                            <div className="inline-flex items-center gap-1">
-                                                                {row.custom && (
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => setCustomMargins((prev) => prev.filter((m) => Math.abs(m - row.margen) >= 0.01))}
-                                                                        title="Quitar fila"
-                                                                        className="px-1.5 py-1 rounded-lg text-[11px] font-bold text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                                                                    >
-                                                                        ×
-                                                                    </button>
-                                                                )}
+                                                            <div className="inline-flex items-center gap-1.5">
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => onApplyMargin(row.margen)}
                                                                     className={`px-3 py-1.5 rounded-lg font-bold text-[11px] transition-colors ${isCurrent ? 'bg-indigo-600 text-white' : 'bg-slate-100 hover:bg-indigo-100 text-slate-700 hover:text-indigo-700'}`}
                                                                 >
                                                                     {isCurrent ? 'Activo' : `Usar ${row.margen}%`}
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleDeleteMatrixRow(row.margen)}
+                                                                    title={`Borrar caso ${row.margen}%`}
+                                                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                                                                >
+                                                                    <Trash2 size={14} />
                                                                 </button>
                                                             </div>
                                                         </td>

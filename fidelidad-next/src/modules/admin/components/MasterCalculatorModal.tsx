@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Calculator, DollarSign, Gift, X, CheckCircle, HelpCircle, Star, TrendingUp, AlertCircle, Activity, Ticket, Sliders, Trash2, Sparkles } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { AppConfig } from '../../../types';
-import { MasterCalculatorGuideModal } from './MasterCalculatorGuideModal';
+import { MasterCalculatorGuideModal, PercentInput } from './MasterCalculatorGuideModal';
 
 interface MasterCalculatorModalProps {
     isOpen: boolean;
@@ -346,11 +346,18 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
                                         
                                         {presupuestoMode === 'pct' ? (
                                             <div className="animate-fade-in">
-                                                <div className="flex justify-between text-xs font-bold text-slate-700 mb-1 pt-2 border-t border-slate-200 mt-2">
+                                                <div className="flex justify-between items-center text-xs font-bold text-slate-700 mb-1 pt-2 border-t border-slate-200 mt-2">
                                                     <span>% a Ceder en Premios</span>
-                                                    <span className="text-emerald-600 font-black">{porcentajeCeder}%</span>
+                                                    <PercentInput
+                                                        value={porcentajeCeder}
+                                                        onChange={setPorcentajeCeder}
+                                                        min={0.5}
+                                                        max={30}
+                                                        step={0.1}
+                                                        className="w-14 px-1.5 py-0.5 text-right text-xs font-black bg-white border border-emerald-200 rounded-md text-emerald-700 outline-none focus:border-emerald-500"
+                                                    />
                                                 </div>
-                                                <input type="range" min="1" max="15" step="0.5" value={porcentajeCeder} onChange={e => setPorcentajeCeder(Number(e.target.value))} className="w-full accent-emerald-500" />
+                                                <input type="range" min="0.5" max="15" step="0.1" value={Math.min(15, Math.max(0.5, porcentajeCeder))} onChange={e => setPorcentajeCeder(Number(e.target.value))} className="w-full accent-emerald-500" />
                                             </div>
                                         ) : (
                                             <div className="animate-fade-in">
@@ -379,12 +386,19 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
                                 </div>
 
                                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl">
-                                    <div className="flex justify-between text-xs font-bold text-slate-700 mb-1">
+                                    <div className="flex justify-between items-center text-xs font-bold text-slate-700 mb-1">
                                         <span>Tasa de Canje (Uso Real)</span>
-                                        <span className="text-indigo-600">{tasaCanje}%</span>
+                                        <PercentInput
+                                            value={tasaCanje}
+                                            onChange={setTasaCanje}
+                                            min={5}
+                                            max={100}
+                                            step={1}
+                                            className="w-14 px-1.5 py-0.5 text-right text-xs font-black bg-white border border-indigo-200 rounded-md text-indigo-700 outline-none focus:border-indigo-500"
+                                        />
                                     </div>
-                                    <input type="range" min="10" max="100" step="5" value={tasaCanje} onChange={e => setTasaCanje(Number(e.target.value))} className="w-full accent-indigo-500" />
-                                    <p className="text-[10px] text-slate-500 mt-1">El {100-tasaCanje}% de los puntos vencen sin usarse (Breakage).</p>
+                                    <input type="range" min="10" max="100" step="1" value={Math.min(100, Math.max(10, tasaCanje))} onChange={e => setTasaCanje(Number(e.target.value))} className="w-full accent-indigo-500" />
+                                    <p className="text-[10px] text-slate-500 mt-1">El {Number((100 - tasaCanje).toFixed(1))}% de los puntos vencen sin usarse (Breakage).</p>
                                 </div>
                             </div>
                         </div>
@@ -601,11 +615,18 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
                                 <h4 className="text-xs font-bold text-slate-500 uppercase mb-3 flex items-center gap-2"><Ticket size={14} /> Vouchers Monetarios</h4>
                                 <div className="grid grid-cols-2 gap-3 mb-4">
                                     <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
-                                        <div className="flex justify-between text-[10px] font-bold text-slate-500 mb-1">
+                                        <div className="flex justify-between items-center text-[10px] font-bold text-slate-500 mb-1">
                                             <span>Tu Margen Bruto</span>
-                                            <span className="text-amber-600">{margenBruto}%</span>
+                                            <PercentInput
+                                                value={margenBruto}
+                                                onChange={setMargenBruto}
+                                                min={5}
+                                                max={95}
+                                                step={0.5}
+                                                className="w-14 px-1.5 py-0.5 text-right text-xs font-black bg-white border border-amber-300 rounded-md text-amber-700 outline-none focus:border-amber-500"
+                                            />
                                         </div>
-                                        <input type="range" min="10" max="80" step="5" value={margenBruto} onChange={e => setMargenBruto(Number(e.target.value))} className="w-full accent-amber-500" />
+                                        <input type="range" min="5" max="95" step="1" value={Math.min(95, Math.max(5, margenBruto))} onChange={e => setMargenBruto(Number(e.target.value))} className="w-full accent-amber-500" />
                                     </div>
                                     <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
                                         <div className="flex justify-between text-[10px] font-bold text-slate-500 mb-1">

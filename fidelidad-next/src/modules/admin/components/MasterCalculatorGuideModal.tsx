@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { HelpCircle, X, BookOpen, Grid, Sparkles, CheckCircle, AlertTriangle, TrendingUp } from 'lucide-react';
+import { HelpCircle, X, BookOpen, Grid, Sparkles, CheckCircle, AlertTriangle, TrendingUp, Receipt } from 'lucide-react';
 
 interface MasterCalculatorGuideModalProps {
     isOpen: boolean;
@@ -20,10 +20,97 @@ interface MasterCalculatorGuideModalProps {
     onApplyPresetCasaPastas: () => void;
 }
 
-const MARGIN_MATRIX_ROWS = [
+interface PercentInputProps {
+    value: number;
+    onChange: (val: number) => void;
+    min?: number;
+    max?: number;
+    step?: number;
+    placeholder?: string;
+    className?: string;
+}
+
+/** Editable numeric percentage field allowing free typing (e.g. 43, 45) before clamping on blur. */
+export const PercentInput = ({
+    value,
+    onChange,
+    min = 1,
+    max = 99,
+    step = 0.5,
+    placeholder,
+    className = 'w-14 px-1.5 py-0.5 text-right text-xs font-black bg-white border border-slate-300 rounded-md text-slate-800 outline-none focus:border-indigo-500'
+}: PercentInputProps) => {
+    const [draft, setDraft] = useState<string>(String(value));
+    const [focused, setFocused] = useState(false);
+
+    React.useEffect(() => {
+        if (!focused) setDraft(String(value));
+    }, [value, focused]);
+
+    const commitClamped = (raw: string) => {
+        const parsed = parseFloat(raw.replace(',', '.'));
+        if (Number.isNaN(parsed)) {
+            setDraft(String(value));
+            return;
+        }
+        const clamped = Math.min(max, Math.max(min, Number(parsed.toFixed(2))));
+        onChange(clamped);
+        setDraft(String(clamped));
+    };
+
+    return (
+        <span className="inline-flex items-center gap-0.5">
+            <input
+                type="number"
+                min={min}
+                max={max}
+                step={step}
+                value={focused ? draft : String(value)}
+                placeholder={placeholder}
+                onFocus={() => {
+                    setFocused(true);
+                    setDraft(String(value));
+                }}
+                onChange={(e) => {
+                    const next = e.target.value;
+                    setDraft(next);
+                    const parsed = parseFloat(next.replace(',', '.'));
+                    if (!Number.isNaN(parsed) && parsed > 0 && parsed <= max) {
+                        onChange(Number(parsed.toFixed(2)));
+                    }
+                }}
+                onBlur={(e) => {
+                    setFocused(false);
+                    commitClamped(e.target.value);
+                }}
+                onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitClamped(draft);
+                    }
+                }}
+                className={className}
+            />
+            <span className="text-[11px] font-black text-slate-500">%</span>
+        </span>
+    );
+};
+
+interface MarginMatrixRow {
+    margen: number;
+    etiqueta: string;
+    factorSugerido: number;
+    destacado?: boolean;
+    custom?: boolean;
+}
+
+const suggestSafeFactor = (margen: number) => (margen >= 55 ? 4 : margen >= 45 ? 5 : 6);
+
+const MARGIN_MATRIX_ROWS: MarginMatrixRow[] = [
     { margen: 30, etiqueta: 'Margen ajustado', factorSugerido: 6 },
     { margen: 35, etiqueta: 'Margen medio-bajo', factorSugerido: 6 },
     { margen: 40, etiqueta: 'Tu piso general (casi toda la mercadería)', factorSugerido: 6, destacado: true },
+    { margen: 45, etiqueta: 'Mixto con mejor renta', factorSugerido: 5 },
     { margen: 50, etiqueta: 'Promedio mixto / Vichenzo', factorSugerido: 5 },
     { margen: 60, etiqueta: 'Pastas artesanales Franccesca (>50%)', factorSugerido: 4 }
 ];
@@ -53,7 +140,23 @@ export const MasterCalculatorGuideModal = ({
     onApplyFactor,
     onApplyPresetCasaPastas
 }: MasterCalculatorGuideModalProps) => {
-    const [tab, setTab] = useState<'formulas' | 'matriz' | 'escasez'>('formulas');
+    const [tab, setTab] = useState<'formulas' | 'matriz' | 'escasez' | 'historia'>('formulas');
+    const [storyMargin, setStoryMargin] = useState<number>(40);
+    const [finalAMinBuy, setFinalAMinBuy] = useState<number>(7500);
+    const [customMargins, setCustomMargins] = useState<number[]>([]);
+    const [newMarginDraft, setNewMarginDraft] = useState<string>('');
+
+    const handleAddCustomMargin = () => {
+        const parsed = parseFloat(newMarginDraft.replace(',', '.'));
+        if (Number.isNaN(parsed)) return;
+        const clean = Math.min(95, Math.max(5, Number(parsed.toFixed(2))));
+        const existsInBase = MARGIN_MATRIX_ROWS.some((r) => Math.abs(r.margen - clean) < 0.01);
+        const existsInCustom = customMargins.some((m) => Math.abs(m - clean) < 0.01);
+        if (!existsInBase && !existsInCustom) {
+            setCustomMargins((prev) => [...prev, clean]);
+        }
+        setNewMarginDraft('');
+    };
 
     if (!isOpen) return null;
 
@@ -129,6 +232,13 @@ export const MasterCalculatorGuideModal = ({
                         className={`px-4 py-2.5 rounded-t-xl text-xs font-black flex items-center gap-2 transition-colors ${tab === 'escasez' ? 'bg-white text-indigo-700 border border-slate-200 border-b-white -mb-px' : 'text-slate-600 hover:text-slate-900'}`}
                     >
                         <Sparkles size={15} /> 3. Escasez de Stock y Plantilla Base
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setTab('historia')}
+                        className={`px-4 py-2.5 rounded-t-xl text-xs font-black flex items-center gap-2 transition-colors ${tab === 'historia' ? 'bg-white text-indigo-700 border border-slate-200 border-b-white -mb-px' : 'text-slate-600 hover:text-slate-900'}`}
+                    >
+                        <Receipt size={15} /> 4. Historia Real (Caso María)
                     </button>
                 </div>
 
@@ -232,7 +342,28 @@ export const MasterCalculatorGuideModal = ({
                         </div>
                     )}
 
-                    {tab === 'matriz' && (
+                    {tab === 'matriz' && (() => {
+                        const matrixRows: MarginMatrixRow[] = [...MARGIN_MATRIX_ROWS];
+                        customMargins.forEach((m) => {
+                            if (!matrixRows.some((r) => Math.abs(r.margen - m) < 0.01)) {
+                                matrixRows.push({
+                                    margen: m,
+                                    etiqueta: 'Agregado por vos',
+                                    factorSugerido: suggestSafeFactor(m),
+                                    custom: true
+                                });
+                            }
+                        });
+                        if (margenBruto > 0 && !matrixRows.some((r) => Math.abs(r.margen - margenBruto) < 0.01)) {
+                            matrixRows.push({
+                                margen: margenBruto,
+                                etiqueta: 'Cargado en calculadora',
+                                factorSugerido: suggestSafeFactor(margenBruto)
+                            });
+                        }
+                        matrixRows.sort((a, b) => a.margen - b.margen);
+
+                        return (
                         <div className="space-y-6">
                             {/* Tabla 1: Márgenes vs Factor Multiplicador */}
                             <div>
@@ -241,18 +372,46 @@ export const MasterCalculatorGuideModal = ({
                                         <h4 className="text-sm font-black text-slate-900">Tabla 1: Matriz de Seguridad para Vouchers (según tu Margen Bruto)</h4>
                                         <p className="text-xs text-slate-500">Calcula el punto de empate y cuánto ganás en caja con un Voucher de $2.000 usando tu Multiplicador actual (<b>x{umbralMultiplicador}</b>).</p>
                                     </div>
-                                    <div className="flex items-center gap-1.5 text-xs">
-                                        <span className="text-slate-500 font-bold">Probar Factor:</span>
-                                        {[4, 5, 6, 7, 8].map((f) => (
+                                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                                        <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
+                                            <span className="text-[11px] font-bold text-slate-600">Agregar %:</span>
+                                            <input
+                                                type="number"
+                                                min={5}
+                                                max={95}
+                                                step={0.5}
+                                                value={newMarginDraft}
+                                                onChange={(e) => setNewMarginDraft(e.target.value)}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') {
+                                                        e.preventDefault();
+                                                        handleAddCustomMargin();
+                                                    }
+                                                }}
+                                                placeholder="ej. 43"
+                                                className="w-16 px-1.5 py-0.5 bg-white border border-slate-300 rounded text-xs font-black text-slate-800 outline-none focus:border-indigo-500"
+                                            />
                                             <button
-                                                key={f}
                                                 type="button"
-                                                onClick={() => onApplyFactor(f)}
-                                                className={`px-2.5 py-1 rounded-lg font-black border transition-colors ${umbralMultiplicador === f ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}
+                                                onClick={handleAddCustomMargin}
+                                                className="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-black text-[11px] transition-colors"
                                             >
-                                                x{f}
+                                                + Agregar
                                             </button>
-                                        ))}
+                                        </div>
+                                        <div className="flex items-center gap-1">
+                                            <span className="text-slate-500 font-bold">Factor:</span>
+                                            {[4, 5, 6, 7, 8].map((f) => (
+                                                <button
+                                                    key={f}
+                                                    type="button"
+                                                    onClick={() => onApplyFactor(f)}
+                                                    className={`px-2 py-1 rounded-lg font-black border transition-colors ${umbralMultiplicador === f ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}
+                                                >
+                                                    x{f}
+                                                </button>
+                                            ))}
+                                        </div>
                                     </div>
                                 </div>
 
@@ -269,12 +428,12 @@ export const MasterCalculatorGuideModal = ({
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-slate-100">
-                                            {MARGIN_MATRIX_ROWS.map((row) => {
-                                                const cost = 100 - row.margen;
+                                            {matrixRows.map((row) => {
+                                                const cost = Number((100 - row.margen).toFixed(2));
                                                 const eq = 100 / row.margen;
                                                 const spend = 2000 * umbralMultiplicador;
                                                 const roiAtCurrent = (spend - 2000) - (spend * (cost / 100));
-                                                const isCurrent = margenBruto === row.margen;
+                                                const isCurrent = Math.abs(margenBruto - row.margen) < 0.01;
                                                 return (
                                                     <tr key={row.margen} className={isCurrent ? 'bg-indigo-50/70' : row.destacado ? 'bg-amber-50/40' : 'bg-white'}>
                                                         <td className="p-3 font-black text-slate-900">
@@ -295,13 +454,25 @@ export const MasterCalculatorGuideModal = ({
                                                             </span>
                                                         </td>
                                                         <td className="p-3 text-right">
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => onApplyMargin(row.margen)}
-                                                                className={`px-3 py-1.5 rounded-lg font-bold text-[11px] transition-colors ${isCurrent ? 'bg-indigo-600 text-white' : 'bg-slate-100 hover:bg-indigo-100 text-slate-700 hover:text-indigo-700'}`}
-                                                            >
-                                                                {isCurrent ? 'Activo' : `Usar ${row.margen}%`}
-                                                            </button>
+                                                            <div className="inline-flex items-center gap-1">
+                                                                {row.custom && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setCustomMargins((prev) => prev.filter((m) => Math.abs(m - row.margen) >= 0.01))}
+                                                                        title="Quitar fila"
+                                                                        className="px-1.5 py-1 rounded-lg text-[11px] font-bold text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                                                                    >
+                                                                        ×
+                                                                    </button>
+                                                                )}
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => onApplyMargin(row.margen)}
+                                                                    className={`px-3 py-1.5 rounded-lg font-bold text-[11px] transition-colors ${isCurrent ? 'bg-indigo-600 text-white' : 'bg-slate-100 hover:bg-indigo-100 text-slate-700 hover:text-indigo-700'}`}
+                                                                >
+                                                                    {isCurrent ? 'Activo' : `Usar ${row.margen}%`}
+                                                                </button>
+                                                            </div>
                                                         </td>
                                                     </tr>
                                                 );
@@ -366,7 +537,8 @@ export const MasterCalculatorGuideModal = ({
                                 </div>
                             </div>
                         </div>
-                    )}
+                        );
+                    })()}
 
                     {tab === 'escasez' && (
                         <div className="space-y-5">
@@ -413,6 +585,215 @@ export const MasterCalculatorGuideModal = ({
                             </div>
                         </div>
                     )}
+
+                    {tab === 'historia' && (() => {
+                        const scCostPct = Number((100 - storyMargin).toFixed(2));
+                        const purchases = [
+                            { visita: 'Alta en el Club', monto: 0, pts: 100, saldo: 100, nota: 'Bono bienvenida' },
+                            { visita: 'Compra 1', monto: 18000, pts: 180, saldo: 280 },
+                            { visita: 'Compra 2', monto: 22000, pts: 220, saldo: 500 },
+                            { visita: 'Compra 3', monto: 20000, pts: 200, saldo: 700 }
+                        ];
+                        const subTotalSales = 60000;
+                        const subTotalCost = Math.round(subTotalSales * (scCostPct / 100));
+                        const subTotalProfit = subTotalSales - subTotalCost;
+
+                        // Final A: Ravioles Franccesca (700 pts, costo real $2.600) + Compra Minima configurable ($7.500 o $0 retiro directo)
+                        const aMinBuy = finalAMinBuy;
+                        const aMinCost = Math.round(aMinBuy * (scCostPct / 100));
+                        const aMinProfit = aMinBuy - aMinCost;
+                        const aPrizeCost = 2600;
+                        const aDay4Net = aMinProfit - aPrizeCost;
+                        const aTotalCash = subTotalSales + aMinBuy;
+                        const aTotalCost = subTotalCost + aMinCost + aPrizeCost;
+                        const aTotalNet = aTotalCash - aTotalCost;
+                        const aCededPct = (aPrizeCost / aTotalCash) * 100;
+                        const aRemainingMarginPct = (aTotalNet / aTotalCash) * 100;
+
+                        // Final B: Voucher $2.000 (550 pts) + Compra Minima $12.000 (x6)
+                        const bBasket = 12000;
+                        const bVoucher = 2000;
+                        const bCashIn = bBasket - bVoucher;
+                        const bBasketCost = Math.round(bBasket * (scCostPct / 100));
+                        const bDay4Net = bCashIn - bBasketCost;
+                        const bTotalList = subTotalSales + bBasket;
+                        const bTotalCash = subTotalSales + bCashIn;
+                        const bTotalCost = subTotalCost + bBasketCost;
+                        const bTotalNet = bTotalCash - bTotalCost;
+                        const bCededPct = (bVoucher / bTotalList) * 100;
+                        const bRemainingMarginPct = (bTotalNet / bTotalList) * 100;
+                        const cededLow = Math.min(bCededPct, aCededPct);
+                        const cededHigh = Math.max(bCededPct, aCededPct);
+                        const marginLow = Math.min(aRemainingMarginPct, bRemainingMarginPct);
+                        const marginHigh = Math.max(aRemainingMarginPct, bRemainingMarginPct);
+
+                        return (
+                            <div className="space-y-5">
+                                {/* Intro + Selector de margen */}
+                                <div className="flex flex-wrap items-center justify-between gap-3 bg-indigo-50/70 border border-indigo-100 rounded-2xl p-4">
+                                    <div>
+                                        <h4 className="text-sm font-black text-slate-900">La historia completa de María: cuánto cedés realmente en toda su trayectoria</h4>
+                                        <p className="text-xs text-slate-600 mt-0.5">
+                                            Regla: <b>$100 = 1 punto</b> · Asumiendo en todas sus compras tu piso del <b>{storyMargin}% de margen</b> (costo {scCostPct}%). Si además lleva pastas Franccesca (&gt;50%), ganás todavía más.
+                                        </p>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1.5 text-xs shrink-0">
+                                        <span className="font-bold text-slate-600">Margen piso:</span>
+                                        {[40, 43, 45, 50].map((m) => (
+                                            <button
+                                                key={m}
+                                                type="button"
+                                                onClick={() => setStoryMargin(m)}
+                                                className={`px-2.5 py-1 rounded-lg font-black border transition-colors ${Math.abs(storyMargin - m) < 0.01 ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}
+                                            >
+                                                {m}%
+                                            </button>
+                                        ))}
+                                        <PercentInput
+                                            value={storyMargin}
+                                            onChange={setStoryMargin}
+                                            min={5}
+                                            max={95}
+                                            step={0.5}
+                                            className="w-14 px-1.5 py-1 text-right text-xs font-black bg-white border border-indigo-300 rounded-lg text-indigo-700 outline-none focus:border-indigo-500"
+                                        />
+                                    </div>
+                                </div>
+
+                                {/* Parte 1: Tabla de 3 compras previas */}
+                                <div>
+                                    <h5 className="text-xs font-black uppercase tracking-wider text-slate-500 mb-2">Parte 1 · Las 3 compras previas de María antes del canje</h5>
+                                    <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                                        <table className="w-full text-left text-xs">
+                                            <thead className="bg-slate-100 text-slate-600 font-black uppercase text-[10px]">
+                                                <tr>
+                                                    <th className="p-3">Visita</th>
+                                                    <th className="p-3">Compra</th>
+                                                    <th className="p-3">Tu Costo ({scCostPct}%)</th>
+                                                    <th className="p-3">Tu Ganancia ({storyMargin}%)</th>
+                                                    <th className="p-3">Puntos sumados</th>
+                                                    <th className="p-3 text-right">Saldo acumulado</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-100">
+                                                {purchases.map((p) => {
+                                                    const c = Math.round(p.monto * (scCostPct / 100));
+                                                    const g = p.monto - c;
+                                                    return (
+                                                        <tr key={p.visita} className="bg-white">
+                                                            <td className="p-3 font-bold text-slate-800">
+                                                                {p.visita}
+                                                                {p.nota && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold">{p.nota}</span>}
+                                                            </td>
+                                                            <td className="p-3 font-mono font-bold text-slate-900">{p.monto > 0 ? `$${p.monto.toLocaleString('es-AR')}` : '—'}</td>
+                                                            <td className="p-3 font-mono text-slate-500">{p.monto > 0 ? `$${c.toLocaleString('es-AR')}` : '—'}</td>
+                                                            <td className="p-3 font-mono font-bold text-emerald-700">{p.monto > 0 ? `+$${g.toLocaleString('es-AR')}` : '—'}</td>
+                                                            <td className="p-3 font-mono font-bold text-indigo-700">+{p.pts} pts</td>
+                                                            <td className="p-3 text-right font-mono font-black text-slate-900">{p.saldo} pts</td>
+                                                        </tr>
+                                                    );
+                                                })}
+                                                <tr className="bg-slate-50 font-black">
+                                                    <td className="p-3 text-slate-900">Subtotal antes del canje</td>
+                                                    <td className="p-3 font-mono text-slate-900">${subTotalSales.toLocaleString('es-AR')}</td>
+                                                    <td className="p-3 font-mono text-slate-600">${subTotalCost.toLocaleString('es-AR')}</td>
+                                                    <td className="p-3 font-mono text-emerald-700">+${subTotalProfit.toLocaleString('es-AR')}</td>
+                                                    <td className="p-3 font-mono text-indigo-700">600 + 100 pts</td>
+                                                    <td className="p-3 text-right font-mono text-slate-900">700 pts</td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+
+                                {/* Parte 2: Visita 4 (Dos finales posibles) */}
+                                <div>
+                                    <h5 className="text-xs font-black uppercase tracking-wider text-slate-500 mb-2">Parte 2 · Visita 4: Día del canje (dos finales posibles)</h5>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                        {/* Opción A: Premio físico */}
+                                        <div className="border border-pink-200 bg-pink-50/30 rounded-2xl p-5 space-y-3">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <h6 className="font-black text-sm text-pink-950">Final A · Ravioles Franccesca (700 pts)</h6>
+                                                <div className="flex items-center gap-1 bg-white border border-pink-200 rounded-lg p-0.5 text-[10px] font-black">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFinalAMinBuy(7500)}
+                                                        className={`px-2 py-0.5 rounded transition-colors ${finalAMinBuy > 0 ? 'bg-pink-600 text-white' : 'text-pink-800 hover:bg-pink-50'}`}
+                                                    >
+                                                        Mín. $7.500
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFinalAMinBuy(0)}
+                                                        className={`px-2 py-0.5 rounded transition-colors ${finalAMinBuy === 0 ? 'bg-pink-600 text-white' : 'text-pink-800 hover:bg-pink-50'}`}
+                                                    >
+                                                        Directo ($0)
+                                                    </button>
+                                                </div>
+                                            </div>
+                                            <div className="bg-white rounded-xl p-3 border border-pink-100 text-xs space-y-1 text-slate-700">
+                                                <p className="font-bold text-slate-900">Qué pasa ese día en el mostrador:</p>
+                                                <p>• Se lleva <b>1 caja de Ravioles gratis</b> (vidriera $6.900 · te cuesta <b>${aPrizeCost.toLocaleString('es-AR')}</b>).</p>
+                                                {finalAMinBuy > 0 ? (
+                                                    <>
+                                                        <p>• Para destrabar el canje, compra mínimo <b>${aMinBuy.toLocaleString('es-AR')}</b> (ej. salsa/queso):</p>
+                                                        <p className="pl-2">Cobrás <b>${aMinBuy.toLocaleString('es-AR')}</b> − Costo ({scCostPct}%) <b>${aMinCost.toLocaleString('es-AR')}</b> = Ganás <b>+${aMinProfit.toLocaleString('es-AR')}</b>.</p>
+                                                        <p className={`font-black pt-1 border-t border-slate-100 ${aDay4Net >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+                                                            → Balance solo de la Visita 4: +${aMinProfit.toLocaleString('es-AR')} − ${aPrizeCost.toLocaleString('es-AR')} = {aDay4Net >= 0 ? '+' : ''}${aDay4Net.toLocaleString('es-AR')}
+                                                        </p>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <p>• Retiro directo <b>sin compra mínima</b> ($0 ese día en caja; no ingresa plata nueva en ese ticket).</p>
+                                                        <p className="font-black pt-1 border-t border-slate-100 text-amber-700">
+                                                            → Ticket aislado del día 4: −${aPrizeCost.toLocaleString('es-AR')} (ya pre-pagado con los +${subTotalProfit.toLocaleString('es-AR')} de las compras 1 a 3)
+                                                        </p>
+                                                    </>
+                                                )}
+                                            </div>
+                                            <div className="bg-slate-900 text-white rounded-xl p-3.5 text-xs space-y-1">
+                                                <p className="font-black text-emerald-300">Cierre completo Visitas 1 a 4:</p>
+                                                <p>• Total cobrado en caja: <b>${aTotalCash.toLocaleString('es-AR')}</b> · Costo total c/ premio: <b>${aTotalCost.toLocaleString('es-AR')}</b></p>
+                                                <p>• Ganancia neta final en tu bolsillo: <b className="text-emerald-300">+${aTotalNet.toLocaleString('es-AR')}</b></p>
+                                                <p className="pt-1 border-t border-slate-700 text-slate-200">
+                                                    <b>¿Cuánto cediste realmente de cada compra?</b> ${aPrizeCost.toLocaleString('es-AR')} ÷ ${aTotalCash.toLocaleString('es-AR')} = <b className="text-amber-300">{aCededPct.toFixed(2)}%</b> (apenas <b>${Math.round(aCededPct * 100)}</b> cada $10.000). Tu margen real quedó en <b>{aRemainingMarginPct.toFixed(2)}%</b> limpios.
+                                                </p>
+                                            </div>
+                                        </div>
+
+                                        {/* Opción B: Voucher */}
+                                        <div className="border border-amber-200 bg-amber-50/40 rounded-2xl p-5 space-y-3">
+                                            <div className="flex items-center justify-between gap-2">
+                                                <h6 className="font-black text-sm text-amber-950">Final B · Voucher ${bVoucher.toLocaleString('es-AR')} (550 pts)</h6>
+                                                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">Compra Mín. ${bBasket.toLocaleString('es-AR')} (x6)</span>
+                                            </div>
+                                            <div className="bg-white rounded-xl p-3 border border-amber-100 text-xs space-y-1 text-slate-700">
+                                                <p className="font-bold text-slate-900">Qué pasa ese día en el mostrador:</p>
+                                                <p>• Lleva mercadería por <b>${bBasket.toLocaleString('es-AR')}</b>, aplica Voucher <b>−${bVoucher.toLocaleString('es-AR')}</b>.</p>
+                                                <p>• Te paga neto en caja: <b>${bCashIn.toLocaleString('es-AR')}</b> (no genera faltante de arqueo).</p>
+                                                <p>• Costo de esos ${bBasket.toLocaleString('es-AR')} ({scCostPct}%): <b>${bBasketCost.toLocaleString('es-AR')}</b>.</p>
+                                                <p className="font-black pt-1 border-t border-slate-100 text-emerald-700">
+                                                    → Ganancia solo de la Visita 4 (ROI): +${bDay4Net.toLocaleString('es-AR')} limpios (+ suma 100 pts → saldo 250 pts)
+                                                </p>
+                                            </div>
+                                            <div className="bg-slate-900 text-white rounded-xl p-3.5 text-xs space-y-1">
+                                                <p className="font-black text-emerald-300">Cierre completo Visitas 1 a 4:</p>
+                                                <p>• Total lista: ${bTotalList.toLocaleString('es-AR')} · Cobrado neto: <b>${bTotalCash.toLocaleString('es-AR')}</b> · Costo: <b>${bTotalCost.toLocaleString('es-AR')}</b></p>
+                                                <p>• Ganancia neta final en tu bolsillo: <b className="text-emerald-300">+${bTotalNet.toLocaleString('es-AR')}</b></p>
+                                                <p className="pt-1 border-t border-slate-700 text-slate-200">
+                                                    <b>¿Cuánto cediste realmente de cada compra?</b> ${bVoucher.toLocaleString('es-AR')} ÷ ${bTotalList.toLocaleString('es-AR')} = <b className="text-amber-300">{bCededPct.toFixed(2)}%</b> (apenas <b>${Math.round(bCededPct * 100)}</b> cada $10.000). Tu margen real quedó en <b>{bRemainingMarginPct.toFixed(2)}%</b> y ya quedó con 250 pts para volver.
+                                                </p>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 text-xs text-emerald-950 font-medium">
+                                    <b>Conclusión práctica:</b> con tu piso del <b>{storyMargin}%</b>, nunca ponés plata de más: por cada $100 vendidos separás apenas <b>${cededLow.toFixed(2)}</b> a <b>${cededHigh.toFixed(2)}</b> para pagar el premio y conservás <b>{marginLow.toFixed(1)}–{marginHigh.toFixed(1)}%</b> de ganancia neta{finalAMinBuy > 0 ? ' (y con compra mínima incluso la Visita 4 te deja saldo positivo en caja)' : ' incluso en retiro directo sin compra mínima'}.
+                                </div>
+                            </div>
+                        );
+                    })()}
                 </div>
             </div>
         </div>

@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect } from 'react';
-import { Plus, Trash2, Gift, Ticket, Edit, Package, X, Save, Image as ImageIcon, Shield, RefreshCw, ShoppingBag, Activity, Sliders } from 'lucide-react';
+import { Plus, Trash2, Gift, Ticket, Edit, Package, X, Save, Image as ImageIcon, Shield, RefreshCw, ShoppingBag, Activity, Sliders, CheckCircle, AlertTriangle } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { PrizeService } from '../../../services/prizeService';
 import { ConfigService } from '../../../services/configService';
@@ -30,6 +30,202 @@ function parsePosSkus(rawSkus?: string[] | null, rawSingleSku?: string | null): 
     return out;
 }
 
+export interface PrizeSinCompraEval {
+    costoEstimado: number;
+    hasExplicitCost: boolean;
+    pesosPorPt: number;
+    margenPisoPct: number;
+    welcomeBonusPts: number;
+    ventaRealRequerida: number;
+    gananciaPrevia: number;
+    netoCiclo: number;
+    costoSobreVentaPct: number;
+    margenRestantePct: number;
+    breakEvenPts: number;
+    suggestedPts: number;
+    isVoucher: boolean;
+    status: 'incomplete' | 'ok' | 'warning' | 'danger';
+    headline: string;
+    detail: string;
+}
+
+/**
+ * Evaluates profitability and suggested points when a prize is offered without a minimum purchase requirement.
+ */
+export function evaluatePrizeSinCompra(params: {
+    name?: string;
+    posType?: string;
+    pointsRequired?: number;
+    cashValue?: number;
+    internalCost?: number;
+    requiresMinimumPurchase?: boolean;
+    config?: AppConfig | null;
+    maxCedePct?: number;
+}): PrizeSinCompraEval {
+    const {
+        name = '',
+        posType = 'product',
+        pointsRequired = 0,
+        cashValue = 0,
+        internalCost = 0,
+        requiresMinimumPurchase = false,
+        config,
+        maxCedePct = 5
+    } = params;
+
+    const pesosPorPt = (Number(config?.pointsMoneyBase) || 100) / Math.max(0.01, Number(config?.pointsPerPeso) || 1);
+    const margenPisoPct = Number(config?.masterCalculatorSettings?.margenBruto) || 40;
+    const costRatioPiso = Math.max(0.05, (100 - margenPisoPct) / 100);
+    const welcomeBonusPts = config?.enableWelcomeBonus ? (Number(config?.welcomePoints) || 0) : 0;
+    const isVoucher = posType === 'voucher' || name.toLowerCase().includes('voucher');
+    const hasExplicitCost = Number(internalCost) > 0;
+    const costoEstimado = hasExplicitCost
+        ? Number(internalCost)
+        : Math.round((Number(cashValue) || 0) * costRatioPiso);
+
+    const reqPts = Math.max(0, Number(pointsRequired) || 0);
+    const ptsCompradosReales = Math.max(0, reqPts - welcomeBonusPts);
+    const ventaRealRequerida = ptsCompradosReales * pesosPorPt;
+    const gananciaPrevia = ventaRealRequerida * (margenPisoPct / 100);
+    const netoCiclo = gananciaPrevia - costoEstimado;
+    const costoSobreVentaPct = ventaRealRequerida > 0
+        ? (costoEstimado / ventaRealRequerida) * 100
+        : (costoEstimado > 0 ? 100 : 0);
+    const margenRestantePct = ventaRealRequerida > 0
+        ? (netoCiclo / ventaRealRequerida) * 100
+        : (costoEstimado > 0 ? -100 : 0);
+
+    const breakEvenSpend = costoEstimado > 0 ? costoEstimado / Math.max(0.05, margenPisoPct / 100) : 0;
+    const breakEvenPts = costoEstimado > 0 ? Math.ceil(breakEvenSpend / pesosPorPt) + welcomeBonusPts : 0;
+    const targetSpend = costoEstimado > 0 ? costoEstimado / Math.max(0.01, maxCedePct / 100) : 0;
+    const rawSuggestedPts = costoEstimado > 0 ? Math.ceil(targetSpend / pesosPorPt) + welcomeBonusPts : 0;
+    const suggestedPts = rawSuggestedPts > 0 ? Math.ceil(rawSuggestedPts / 10) * 10 : 0;
+
+    if (costoEstimado <= 0 || reqPts <= 0) {
+        return {
+            costoEstimado,
+            hasExplicitCost,
+            pesosPorPt,
+            margenPisoPct,
+            welcomeBonusPts,
+            ventaRealRequerida,
+            gananciaPrevia,
+            netoCiclo,
+            costoSobreVentaPct,
+            margenRestantePct,
+            breakEvenPts,
+            suggestedPts,
+            isVoucher,
+            status: 'incomplete',
+            headline: 'Cargá Costo Real Interno y Puntos para auditar este canje',
+            detail: 'Con esos dos datos calculamos cuánto facturás antes y el puntaje seguro sin compra mínima.'
+        };
+    }
+
+    if (isVoucher && !requiresMinimumPurchase) {
+        return {
+            costoEstimado,
+            hasExplicitCost,
+            pesosPorPt,
+            margenPisoPct,
+            welcomeBonusPts,
+            ventaRealRequerida,
+            gananciaPrevia,
+            netoCiclo,
+            costoSobreVentaPct,
+            margenRestantePct,
+            breakEvenPts,
+            suggestedPts,
+            isVoucher,
+            status: 'danger',
+            headline: 'Voucher sin compra mínima: riesgo alto',
+            detail: `Un descuento directo de $${Number(cashValue || 0).toLocaleString('es-AR')} sin ticket mínimo permite retirar mercadería sin venta nueva encima. Activá "Requiere Compra Mínima" o exigí al menos ${suggestedPts.toLocaleString('es-AR')} pts.`
+        };
+    }
+
+    if (reqPts <= welcomeBonusPts) {
+        return {
+            costoEstimado,
+            hasExplicitCost,
+            pesosPorPt,
+            margenPisoPct,
+            welcomeBonusPts,
+            ventaRealRequerida,
+            gananciaPrevia,
+            netoCiclo,
+            costoSobreVentaPct,
+            margenRestantePct,
+            breakEvenPts,
+            suggestedPts,
+            isVoucher,
+            status: 'danger',
+            headline: `¡Cuidado! Se canjea gratis con el bono de bienvenida (${welcomeBonusPts} pts)`,
+            detail: `Un cliente nuevo podría retirar este premio (costo $${costoEstimado.toLocaleString('es-AR')}) sin haber comprado nada. Pedí mínimo ${breakEvenPts.toLocaleString('es-AR')} pts (empate) o ${suggestedPts.toLocaleString('es-AR')} pts (meta ≤ ${maxCedePct}%).`
+        };
+    }
+
+    if (netoCiclo <= 0) {
+        return {
+            costoEstimado,
+            hasExplicitCost,
+            pesosPorPt,
+            margenPisoPct,
+            welcomeBonusPts,
+            ventaRealRequerida,
+            gananciaPrevia,
+            netoCiclo,
+            costoSobreVentaPct,
+            margenRestantePct,
+            breakEvenPts,
+            suggestedPts,
+            isVoucher,
+            status: 'danger',
+            headline: `En pérdida sin compra mínima (-$${Math.abs(Math.round(netoCiclo)).toLocaleString('es-AR')})`,
+            detail: `El cliente solo gastó $${Math.round(ventaRealRequerida).toLocaleString('es-AR')} (ganancia $${Math.round(gananciaPrevia).toLocaleString('es-AR')} al ${margenPisoPct}%), no alcanza para pagar el costo de $${costoEstimado.toLocaleString('es-AR')}. Subí a mínimo ${suggestedPts.toLocaleString('es-AR')} pts.`
+        };
+    }
+
+    if (costoSobreVentaPct > maxCedePct) {
+        return {
+            costoEstimado,
+            hasExplicitCost,
+            pesosPorPt,
+            margenPisoPct,
+            welcomeBonusPts,
+            ventaRealRequerida,
+            gananciaPrevia,
+            netoCiclo,
+            costoSobreVentaPct,
+            margenRestantePct,
+            breakEvenPts,
+            suggestedPts,
+            isVoucher,
+            status: 'warning',
+            headline: `Ajustado: ganás +$${Math.round(netoCiclo).toLocaleString('es-AR')}, pero cedés ${costoSobreVentaPct.toFixed(1)}% (> ${maxCedePct}%)`,
+            detail: `Para llegar a ${reqPts} pts compra $${Math.round(ventaRealRequerida).toLocaleString('es-AR')} netos de bono y tu margen real queda en ${margenRestantePct.toFixed(1)}%. Para ceder ≤ ${maxCedePct}%, pedí ${suggestedPts.toLocaleString('es-AR')} pts.`
+        };
+    }
+
+    return {
+        costoEstimado,
+        hasExplicitCost,
+        pesosPorPt,
+        margenPisoPct,
+        welcomeBonusPts,
+        ventaRealRequerida,
+        gananciaPrevia,
+        netoCiclo,
+        costoSobreVentaPct,
+        margenRestantePct,
+        breakEvenPts,
+        suggestedPts,
+        isVoucher,
+        status: 'ok',
+        headline: `OK rentable sin compra mínima (+$${Math.round(netoCiclo).toLocaleString('es-AR')} limpios)`,
+        detail: `Para juntar ${reqPts} pts${welcomeBonusPts > 0 ? ` (descontando ${welcomeBonusPts} pts bienvenida)` : ''} ya compró $${Math.round(ventaRealRequerida).toLocaleString('es-AR')}. Cedés ${costoSobreVentaPct.toFixed(2)}% y conservás ${margenRestantePct.toFixed(1)}% de margen limpio.`
+    };
+}
+
 export const PrizesPage = () => {
     const { isReadOnly } = useAdminAuth();
     const [prizes, setPrizes] = useState<Prize[]>([]);
@@ -50,6 +246,7 @@ export const PrizesPage = () => {
     // Modal State
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [editingPrize, setEditingPrize] = useState<Prize | null>(null);
+    const [sinCompraMaxCedePct, setSinCompraMaxCedePct] = useState<number>(5);
 
     const INITIAL_FORM = {
         name: '',
@@ -681,6 +878,86 @@ export const PrizesPage = () => {
                                     <p className="text-[10px] text-gray-400 mt-1 ml-1">Costo de insumos de cocina.</p>
                                 </div>
                             </div>
+
+                            {/* Auditor de Rentabilidad (Canje sin Compra Mínima) */}
+                            {(() => {
+                                const evalSinCompra = evaluatePrizeSinCompra({
+                                    name: formData.name,
+                                    posType: formData.posType,
+                                    pointsRequired: formData.pointsRequired,
+                                    cashValue: formData.cashValue,
+                                    internalCost: formData.internalCost,
+                                    requiresMinimumPurchase: formData.requiresMinimumPurchase,
+                                    config,
+                                    maxCedePct: sinCompraMaxCedePct
+                                });
+                                const badgeTheme = formData.requiresMinimumPurchase
+                                    ? 'bg-orange-50/70 border-orange-200 text-orange-950'
+                                    : evalSinCompra.status === 'ok'
+                                        ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                                        : evalSinCompra.status === 'warning'
+                                            ? 'bg-amber-50 border-amber-200 text-amber-950'
+                                            : evalSinCompra.status === 'danger'
+                                                ? 'bg-rose-50 border-rose-200 text-rose-950'
+                                                : 'bg-slate-50 border-slate-200 text-slate-700';
+
+                                return (
+                                    <div className={`p-3.5 rounded-xl border space-y-2 ${badgeTheme}`}>
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div className="flex items-center gap-1.5 text-xs font-black">
+                                                {formData.requiresMinimumPurchase || evalSinCompra.status === 'ok'
+                                                    ? <CheckCircle size={15} className={formData.requiresMinimumPurchase ? 'text-orange-600 shrink-0' : 'text-emerald-600 shrink-0'} />
+                                                    : <AlertTriangle size={15} className={evalSinCompra.status === 'danger' ? 'text-rose-600 shrink-0' : 'text-amber-600 shrink-0'} />}
+                                                <span>
+                                                    {formData.requiresMinimumPurchase
+                                                        ? `Con Compra Mínima ($${(formData.minimumPurchaseAmount || 0).toLocaleString('es-AR')}): protegido en el mismo ticket`
+                                                        : evalSinCompra.headline}
+                                                </span>
+                                            </div>
+                                            <div className="flex items-center gap-1 text-[10px] font-bold">
+                                                <span className="opacity-70">Meta sin compra:</span>
+                                                {[3, 5, 8].map((pct) => (
+                                                    <button
+                                                        key={pct}
+                                                        type="button"
+                                                        onClick={() => setSinCompraMaxCedePct(pct)}
+                                                        className={`px-1.5 py-0.5 rounded border transition-colors ${sinCompraMaxCedePct === pct ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'}`}
+                                                    >
+                                                        {pct}%
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+
+                                        <p className="text-[11px] leading-snug opacity-90">
+                                            {formData.requiresMinimumPurchase
+                                                ? (evalSinCompra.suggestedPts > 0
+                                                    ? `Si algún día lo liberás sin compra mínima, pedí al menos ${evalSinCompra.suggestedPts.toLocaleString('es-AR')} pts (empate: ${evalSinCompra.breakEvenPts.toLocaleString('es-AR')} pts).`
+                                                    : 'Cargá Precio Público y Costo Interno para ver además el puntaje sugerido si algún día lo ofrecés sin compra mínima.')
+                                                : evalSinCompra.detail}
+                                        </p>
+
+                                        {evalSinCompra.suggestedPts > 0 && (
+                                            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-black/10 text-[11px]">
+                                                <div className="flex flex-wrap items-center gap-3 font-bold">
+                                                    <span>Empate ($0): <b className="font-mono">{evalSinCompra.breakEvenPts.toLocaleString('es-AR')} pts</b></span>
+                                                    <span>Sugerido (≤ {sinCompraMaxCedePct}%): <b className="font-mono text-indigo-700">{evalSinCompra.suggestedPts.toLocaleString('es-AR')} pts</b></span>
+                                                    <span className="opacity-75">(${evalSinCompra.pesosPorPt} = 1 pt · Piso {evalSinCompra.margenPisoPct}%{evalSinCompra.welcomeBonusPts > 0 ? ` · +${evalSinCompra.welcomeBonusPts} bienv.` : ''}{!evalSinCompra.hasExplicitCost && ' · Costo est.'})</span>
+                                                </div>
+                                                {formData.pointsRequired !== evalSinCompra.suggestedPts && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFormData((prev) => ({ ...prev, pointsRequired: evalSinCompra.suggestedPts }))}
+                                                        className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-black text-[10px] transition-colors shrink-0"
+                                                    >
+                                                        Aplicar {evalSinCompra.suggestedPts.toLocaleString('es-AR')} pts
+                                                    </button>
+                                                )}
+                                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })()}
 
                             {/* Vinculación POS (Tipo y SKU exacto) */}
                             <div className="p-4 bg-emerald-50/70 rounded-xl border border-emerald-200 space-y-3">

@@ -319,6 +319,15 @@ export interface AppConfig {
         cashierDecision?: boolean;
         cashierMessage: string;
         prizeScales: MysteryBoxPrizeScale[];
+        triggerTiers?: Array<{
+            id: string;
+            minAmount: number;
+            probabilityPct: number;
+        }>;
+        allowCashierManualBox?: boolean;
+        manualMinPoints?: number;
+        manualMaxPoints?: number;
+        manualCooldownHours?: number;
     };
 
     enableDateSimulator?: boolean;

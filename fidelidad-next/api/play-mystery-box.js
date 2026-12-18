@@ -114,24 +114,32 @@ export default async function handler(req, res) {
             if (!mysteryBoxConfig.enabled) {
                 throw new Error("El sistema de Cajas Sorpresa no está habilitado en la configuración. Verificá en Ajustes > Motor de Sorteos que esté ACTIVADO.");
             }
-            if (!mysteryBoxConfig.prizeScales || !mysteryBoxConfig.prizeScales.length) {
-                throw new Error("No hay escalas de premios configuradas. Verificá en Ajustes > Motor de Sorteos > Escalas de Premios que haya al menos un rango.");
-            }
 
-            // Calculate prize based on probabilities
-            const random = Math.random() * 100;
-            let cumulative = 0;
-            let selectedScale = mysteryBoxConfig.prizeScales[mysteryBoxConfig.prizeScales.length - 1];
-            
-            for (const scale of mysteryBoxConfig.prizeScales) {
-                cumulative += scale.probabilityPct;
-                if (random <= cumulative) {
-                    selectedScale = scale;
-                    break;
+            let pointsWon = 0;
+            if (data.isManualBox === true) {
+                const minManual = Math.max(1, Number(data.manualMinPoints ?? mysteryBoxConfig.manualMinPoints ?? 2) || 2);
+                const maxManual = Math.max(minManual, Number(data.manualMaxPoints ?? mysteryBoxConfig.manualMaxPoints ?? 5) || 5);
+                pointsWon = Math.floor(Math.random() * (maxManual - minManual + 1)) + minManual;
+            } else {
+                if (!mysteryBoxConfig.prizeScales || !mysteryBoxConfig.prizeScales.length) {
+                    throw new Error("No hay escalas de premios configuradas. Verificá en Ajustes > Motor de Sorteos > Escalas de Premios que haya al menos un rango.");
                 }
-            }
 
-            const pointsWon = Math.floor(Math.random() * (selectedScale.maxPoints - selectedScale.minPoints + 1)) + selectedScale.minPoints;
+                // Calculate prize based on probabilities
+                const random = Math.random() * 100;
+                let cumulative = 0;
+                let selectedScale = mysteryBoxConfig.prizeScales[mysteryBoxConfig.prizeScales.length - 1];
+                
+                for (const scale of mysteryBoxConfig.prizeScales) {
+                    cumulative += scale.probabilityPct;
+                    if (random <= cumulative) {
+                        selectedScale = scale;
+                        break;
+                    }
+                }
+
+                pointsWon = Math.floor(Math.random() * (selectedScale.maxPoints - selectedScale.minPoints + 1)) + selectedScale.minPoints;
+            }
 
             // === ALL READS FIRST ===
             let userDoc = null;
@@ -169,6 +177,7 @@ export default async function handler(req, res) {
 
                 t.update(userRef, {
                     points: (userData.points || 0) + pointsWon,
+                    puntos: (userData.puntos ?? userData.points ?? 0) + pointsWon,
                     expirationDetails: expDetails,
                     nextExpirationDate: newExpDateStr
                 });
@@ -179,9 +188,9 @@ export default async function handler(req, res) {
                     type: 'credit',
                     amount: pointsWon,
                     date: now,
-                    concept: 'Premio Caja Sorpresa',
+                    concept: data.isManualBox ? 'Premio Caja Sorpresa (Mostrador)' : 'Premio Caja Sorpresa',
                     moneySpent: 0,
-                    source: 'caja_sorpresa',
+                    source: data.isManualBox ? 'caja_sorpresa_muestra' : 'caja_sorpresa',
                     expiresAt: adminApp.firestore.Timestamp.fromDate(expDate),
                     remainingPoints: pointsWon,
                     balanceAfter: (userData.points || 0) + pointsWon

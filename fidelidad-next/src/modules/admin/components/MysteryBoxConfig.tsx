@@ -1,24 +1,70 @@
 import React from 'react';
-import { Gift, AlertTriangle, Plus, Trash2, Printer } from 'lucide-react';
+import { Gift, AlertTriangle, Plus, Trash2, Printer, Sparkles } from 'lucide-react';
 import QRCode from 'react-qr-code';
 import type { AppConfig } from '../../../types';
 
+const DEFAULT_MYSTERY_BOX: NonNullable<AppConfig['mysteryBox']> = {
+    enabled: false,
+    minAmount: 15000,
+    pointsExpirationDays: 15,
+    chanceDeadlineMinutes: 60,
+    resendDeadlineMinutes: 60,
+    enableCashierAlert: true,
+    cashierDecision: false,
+    cashierMessage: 'Avisar al cliente de la Caja Sorpresa',
+    triggerTiers: [],
+    allowCashierManualBox: true,
+    manualMinPoints: 2,
+    manualMaxPoints: 5,
+    manualCooldownHours: 24,
+    prizeScales: []
+};
+
 export const MysteryBoxConfig = ({ config, setConfig }: { config: AppConfig, setConfig: (config: AppConfig) => void }) => {
-    const mb = config.mysteryBox || {
-        enabled: false,
-        minAmount: 15000,
-        pointsExpirationDays: 15,
-        chanceDeadlineMinutes: 60,
-        resendDeadlineMinutes: 60,
-        enableCashierAlert: true,
-        cashierMessage: "Avisar al cliente de la Caja Sorpresa",
-        prizeScales: []
+    const mb = {
+        ...DEFAULT_MYSTERY_BOX,
+        ...(config.mysteryBox || {}),
+        prizeScales: Array.isArray(config.mysteryBox?.prizeScales) ? config.mysteryBox!.prizeScales : DEFAULT_MYSTERY_BOX.prizeScales,
+        triggerTiers: Array.isArray(config.mysteryBox?.triggerTiers) ? config.mysteryBox!.triggerTiers : []
     };
 
-    const updateMb = (updates: Partial<typeof mb>) => {
+    const updateMb = (updates: Partial<NonNullable<AppConfig['mysteryBox']>>) => {
         setConfig({
             ...config,
             mysteryBox: { ...mb, ...updates }
+        });
+    };
+
+    const addTriggerTier = () => {
+        const nextTier = {
+            id: 'tier_' + Date.now(),
+            minAmount: 15000,
+            probabilityPct: 30
+        };
+        updateMb({ triggerTiers: [...(mb.triggerTiers || []), nextTier] });
+    };
+
+    const updateTriggerTier = (id: string, updates: { minAmount?: number; probabilityPct?: number }) => {
+        const next = (mb.triggerTiers || []).map(t => t.id === id ? { ...t, ...updates } : t);
+        updateMb({ triggerTiers: next });
+    };
+
+    const removeTriggerTier = (id: string) => {
+        updateMb({ triggerTiers: (mb.triggerTiers || []).filter(t => t.id !== id) });
+    };
+
+    const applySuggestedTiers = () => {
+        updateMb({
+            minAmount: 15000,
+            cashierDecision: false,
+            triggerTiers: [
+                { id: 'tier_mid', minAmount: 15000, probabilityPct: 30 },
+                { id: 'tier_top', minAmount: 25000, probabilityPct: 80 }
+            ],
+            allowCashierManualBox: true,
+            manualMinPoints: 2,
+            manualMaxPoints: 5,
+            manualCooldownHours: 24
         });
     };
 
@@ -83,6 +129,7 @@ export const MysteryBoxConfig = ({ config, setConfig }: { config: AppConfig, set
                                       <QRCode value={`${config.contact?.pwaUrl || window.location.origin}/sorteo`} size={100} />
                                   </div>
                                   <button
+                                      type="button"
                                       onClick={() => {
                                           const printWindow = window.open('', '', 'width=600,height=800');
                                           if (printWindow) {
@@ -155,20 +202,136 @@ export const MysteryBoxConfig = ({ config, setConfig }: { config: AppConfig, set
                             </div>
                         </div>
 
-                        {/* MENSAJE CAJERO */}
-                        <div className="bg-gray-50 p-6 rounded-2xl border border-gray-100 space-y-4">
-                            <div className="flex items-center justify-between border-t border-gray-100 pt-4 mt-4">
+                        {/* MENSAJE CAJERO Y TRAMOS ALEATORIOS */}
+                        <div className="bg-orange-50/40 p-6 rounded-2xl border border-orange-100 space-y-5">
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div>
+                                    <h3 className="text-base font-black text-gray-800">1. Probabilidad Aleatoria de Aparición (por Monto de Compra)</h3>
+                                    <p className="text-xs text-gray-500 mt-0.5">
+                                        El sistema decide solo sin pedir confirmación al cajero: a mayor compra, mayor chance de que le toque Caja Sorpresa. Si queda vacío, usa el Monto Mínimo clásico de arriba al 100%.
+                                    </p>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={applySuggestedTiers}
+                                        className="px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg font-bold text-xs hover:bg-emerald-100 transition flex items-center gap-1"
+                                    >
+                                        <Sparkles size={13} /> Tramos sugeridos
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={addTriggerTier}
+                                        className="px-3 py-1.5 bg-orange-100 text-orange-700 rounded-lg font-bold text-xs hover:bg-orange-200 transition flex items-center gap-1"
+                                    >
+                                        <Plus size={14} /> Añadir Tramo
+                                    </button>
+                                </div>
+                            </div>
+
+                            {(mb.triggerTiers || []).length > 0 ? (
+                                <div className="space-y-2">
+                                    {[...(mb.triggerTiers || [])].sort((a, b) => a.minAmount - b.minAmount).map((tier) => (
+                                        <div key={tier.id} className="grid grid-cols-12 gap-3 items-center bg-white p-3 rounded-xl border border-orange-200/80 shadow-sm">
+                                            <div className="col-span-5">
+                                                <label className="block text-[10px] font-bold text-gray-500 uppercase mb-1">Compra desde ($)</label>
+                                                <input
+                                                    type="number"
+                                                    min={0}
+                                                    step={500}
+                                                    value={tier.minAmount}
+                                                    onChange={e => updateTriggerTier(tier.id, { minAmount: Number(e.target.value) || 0 })}
+                                                    className="w-full border border-gray-200 rounded-lg px-2.5 py-1.5 text-sm font-bold text-gray-800"
+                                                />
+                                            </div>
+                                            <div className="col-span-5">
+                                                <label className="block text-[10px] font-bold text-gray-500 uppercase mb-1">Probabilidad que salga (%)</label>
+                                                <input
+                                                    type="number"
+                                                    min={0}
+                                                    max={100}
+                                                    value={tier.probabilityPct}
+                                                    onChange={e => updateTriggerTier(tier.id, { probabilityPct: Math.min(100, Math.max(0, Number(e.target.value) || 0)) })}
+                                                    className="w-full border border-gray-200 rounded-lg px-2.5 py-1.5 text-sm font-bold text-orange-600"
+                                                />
+                                            </div>
+                                            <div className="col-span-2 flex justify-end pt-4">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => removeTriggerTier(tier.id)}
+                                                    className="p-2 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition"
+                                                >
+                                                    <Trash2 size={16} />
+                                                </button>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : (
+                                <p className="text-xs text-gray-500 italic bg-white/70 p-3 rounded-xl border border-dashed border-orange-200">
+                                    Sin tramos aleatorios cargados (usa Monto Mínimo clásico ${mb.minAmount.toLocaleString('es-AR')} al 100%). Tocá "Tramos sugeridos" para activar chances progresivas por monto.
+                                </p>
+                            )}
+
+                            {/* CAJA MUESTRA MANUAL EN MOSTRADOR */}
+                            <div className="pt-4 border-t border-orange-200/70 space-y-4">
+                                <div className="flex items-center justify-between gap-4">
                                     <div>
-                                        <h3 className="text-sm font-bold text-gray-700">Decisión del Cajero</h3>
-                                        <p className="text-xs text-gray-500">Si está apagado, el cajero no podrá destildar la opción en la caja.</p>
+                                        <h3 className="text-sm font-black text-gray-800">2. Caja Muestra Manual en Mostrador (para QR en local)</h3>
+                                        <p className="text-xs text-gray-500">Permite al cajero enviarla "sí o sí" en una compra chica o si no salió en el sorteo, con micro-premio fijo acotado.</p>
                                     </div>
-                                    <label className="relative inline-flex items-center cursor-pointer">
-                                        <input type="checkbox" className="sr-only peer" checked={mb.cashierDecision ?? true} onChange={(e) => updateMb({ cashierDecision: e.target.checked })} />
+                                    <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                                        <input type="checkbox" className="sr-only peer" checked={mb.allowCashierManualBox !== false} onChange={(e) => updateMb({ allowCashierManualBox: e.target.checked })} />
                                         <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-orange-500"></div>
                                     </label>
                                 </div>
-                                
-                            
+
+                                {mb.allowCashierManualBox !== false && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-white p-4 rounded-xl border border-orange-100">
+                                        <div>
+                                            <label className="block text-[10px] font-bold text-gray-500 uppercase mb-1">Mín. Pts Muestra</label>
+                                            <input
+                                                type="number"
+                                                min={1}
+                                                value={mb.manualMinPoints ?? 2}
+                                                onChange={e => updateMb({ manualMinPoints: Math.max(1, Number(e.target.value) || 1) })}
+                                                className="w-full border border-gray-200 rounded-lg px-2.5 py-1.5 text-sm font-bold text-gray-800"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-[10px] font-bold text-gray-500 uppercase mb-1">Máx. Pts Muestra</label>
+                                            <input
+                                                type="number"
+                                                min={1}
+                                                value={mb.manualMaxPoints ?? 5}
+                                                onChange={e => updateMb({ manualMaxPoints: Math.max(1, Number(e.target.value) || 1) })}
+                                                className="w-full border border-gray-200 rounded-lg px-2.5 py-1.5 text-sm font-bold text-gray-800"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-[10px] font-bold text-gray-500 uppercase mb-1">Espera por cliente (hs)</label>
+                                            <input
+                                                type="number"
+                                                min={0}
+                                                value={mb.manualCooldownHours ?? 24}
+                                                onChange={e => updateMb({ manualCooldownHours: Math.max(0, Number(e.target.value) || 0) })}
+                                                className="w-full border border-gray-200 rounded-lg px-2.5 py-1.5 text-sm font-bold text-gray-800"
+                                            />
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+
+                            <div className="flex items-center justify-between border-t border-orange-200/70 pt-4">
+                                    <div>
+                                        <h3 className="text-sm font-bold text-gray-700">Decisión del Cajero (solo modo clásico)</h3>
+                                        <p className="text-xs text-gray-500">Con tramos aleatorios el sistema decide automático; en modo clásico, permite destildar en caja si está prendido.</p>
+                                    </div>
+                                    <label className="relative inline-flex items-center cursor-pointer">
+                                        <input type="checkbox" className="sr-only peer" checked={mb.cashierDecision ?? false} onChange={(e) => updateMb({ cashierDecision: e.target.checked })} />
+                                        <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-orange-500"></div>
+                                    </label>
+                            </div>
                         </div>
 
                         {/* ESCALAS DE PREMIOS */}

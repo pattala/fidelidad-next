@@ -52,6 +52,86 @@ function mapClientSearchResult(id, data) {
     };
 }
 
+/**
+ * Resolves whether an eligible purchase generates a probabilistic automatic tier Mystery Box,
+ * legacy threshold Mystery Box, or capped cashier sample Mystery Box.
+ */
+export function resolveMysteryBoxOutcome({
+    mysteryBoxConfig = null,
+    finalAmount = 0,
+    generateMysteryBox = false,
+    forceManualMysteryBox = false,
+    clientData = {},
+    isInsideWindow = true,
+    randomFn = Math.random,
+    nowMs = Date.now()
+} = {}) {
+    const mb = mysteryBoxConfig;
+    if (!mb || !mb.enabled || !isInsideWindow) {
+        return { shouldGenerate: false, isManualBox: false, blockedReason: 'disabled_or_window' };
+    }
+
+    const amountNum = Number(finalAmount || 0);
+    const tiers = Array.isArray(mb.triggerTiers)
+        ? mb.triggerTiers
+            .filter(t => t && Number(t.minAmount) >= 0)
+            .sort((a, b) => Number(b.minAmount) - Number(a.minAmount))
+        : [];
+
+    if (tiers.length > 0) {
+        const matchedTier = tiers.find(t => amountNum >= Number(t.minAmount || 0));
+        if (matchedTier) {
+            const prob = Math.min(100, Math.max(0, Number(matchedTier.probabilityPct || 0)));
+            const roll = (typeof randomFn === 'function' ? randomFn() : Math.random()) * 100;
+            if (roll < prob) {
+                return {
+                    shouldGenerate: true,
+                    isManualBox: false,
+                    triggerType: 'auto_tier',
+                    tierMinAmount: Number(matchedTier.minAmount || 0),
+                    tierProbabilityPct: prob
+                };
+            }
+        }
+    } else {
+        const minAmount = Number(mb.minAmount || 0);
+        const isEligible = amountNum >= minAmount;
+        const forcedByAdmin = mb.cashierDecision === false;
+        const allowedByCashier = forcedByAdmin ? true : Boolean(generateMysteryBox);
+        if (isEligible && allowedByCashier) {
+            return {
+                shouldGenerate: true,
+                isManualBox: false,
+                triggerType: 'auto_classic',
+                tierMinAmount: minAmount,
+                tierProbabilityPct: 100
+            };
+        }
+    }
+
+    if (forceManualMysteryBox && mb.allowCashierManualBox !== false) {
+        const cooldownHours = Math.max(0, Number(mb.manualCooldownHours ?? 24));
+        const rawLast = clientData?.lastManualMysteryBoxAt;
+        const lastMs = rawLast
+            ? (typeof rawLast.toMillis === 'function' ? rawLast.toMillis() : new Date(rawLast).getTime())
+            : 0;
+        if (cooldownHours > 0 && lastMs > 0 && !Number.isNaN(lastMs) && (nowMs - lastMs) < cooldownHours * 3600000) {
+            return { shouldGenerate: false, isManualBox: false, blockedReason: 'manual_cooldown' };
+        }
+        const minPts = Math.max(1, Number(mb.manualMinPoints ?? 2) || 2);
+        const maxPts = Math.max(minPts, Number(mb.manualMaxPoints ?? 5) || 5);
+        return {
+            shouldGenerate: true,
+            isManualBox: true,
+            triggerType: 'manual_sample',
+            manualMinPoints: minPts,
+            manualMaxPoints: maxPts
+        };
+    }
+
+    return { shouldGenerate: false, isManualBox: false, blockedReason: 'not_won' };
+}
+
 export function filterAndRankClients(docsList, rawQuery, maxResults = 15) {
     const qNorm = normalizeSearchText(rawQuery);
     if (!qNorm) return [];
@@ -546,7 +626,7 @@ export default async function handler(req, res) {
 
     try {
         const db = getDb();
-        const { uid, reason, amountOverride, amount, concept, metadata, bonusIds, applyWhatsApp, skipNotifications, isPetFood, petIds, isPetLitter, petLitterIds, date, generateMysteryBox } = req.body || {};
+        const { uid, reason, amountOverride, amount, concept, metadata, bonusIds, applyWhatsApp, skipNotifications, isPetFood, petIds, isPetLitter, petLitterIds, date, generateMysteryBox, forceManualMysteryBox } = req.body || {};
 
         // 1. Autenticación (DUAL MODE)
         let isAdmin = false;
@@ -777,6 +857,7 @@ export default async function handler(req, res) {
                         historyId: idempRef.id,
                         mysteryBoxId: prev.mysteryBoxId || null,
                         mysteryBoxGenerated: Boolean(prev.mysteryBoxId),
+                        mysteryBoxIsManual: Boolean(prev.mysteryBoxIsManual),
                         showMysteryBoxAlert: Boolean(prev.mysteryBoxId),
                         guestData: {
                             name: cData.name || cData.nombre || 'Socio',
@@ -810,12 +891,21 @@ export default async function handler(req, res) {
             const startConfig = config.messaging?.engineAllowedStartHour ?? 6;
             const endConfig = config.messaging?.engineAllowedEndHour ?? 6;
             const isInsideWindow = isInsideTimeWindow(startConfig, endConfig, now);
-            const isMysteryBoxEligible = Number(finalAmount || 0) >= (config.mysteryBox?.minAmount || 0);
-            const forcedByAdmin = config.mysteryBox?.cashierDecision === false;
-            const shouldGenerateMB = forcedByAdmin ? true : generateMysteryBox;
+            const mbOutcome = resolveMysteryBoxOutcome({
+                mysteryBoxConfig: config.mysteryBox,
+                finalAmount,
+                generateMysteryBox,
+                forceManualMysteryBox: Boolean(forceManualMysteryBox),
+                clientData: cData,
+                isInsideWindow,
+                nowMs: Date.now()
+            });
             let generatedMbId = null;
-            if (shouldGenerateMB && config.mysteryBox?.enabled && isMysteryBoxEligible && isInsideWindow) {
+            if (mbOutcome.shouldGenerate) {
                 generatedMbId = 'MBX-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).substring(2, 6).toUpperCase();
+            }
+            if (mbOutcome.blockedReason === 'manual_cooldown') {
+                result.mysteryBoxManualBlockedReason = 'cooldown';
             }
 
             const historyRef = idempRef || clientRef.collection('points_history').doc();
@@ -835,6 +925,7 @@ export default async function handler(req, res) {
                     [`rewards_awarded.${reason}`]: true,
                     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
                     lastPurchaseDate: admin.firestore.Timestamp.fromDate(recordDate),
+                    ...(generatedMbId && mbOutcome.isManualBox ? { lastManualMysteryBoxAt: admin.firestore.FieldValue.serverTimestamp() } : {}),
                     // Limitamos el historial rápido a los últimos 100 movimientos para fluidez en la App
                     historialPuntos: [...(cData.historialPuntos || []), {
                         fechaObtencion: admin.firestore.Timestamp.fromDate(recordDate),
@@ -884,20 +975,20 @@ export default async function handler(req, res) {
                     accumulatedDelta: newAccumulatedBalance - currentAccumulated,
                     ventaId: metadata?.ventaId || null,
                     source: metadata?.source || null,
-                    mysteryBoxId: generatedMbId
+                    mysteryBoxId: generatedMbId,
+                    mysteryBoxIsManual: Boolean(generatedMbId && mbOutcome.isManualBox)
                 });
 
                 if (!skipNotifications) {
                     let inboxMsg = `¡Has sumado ${points} puntos! (${finalConcept})`;
-                    const localFinalAmount = amountOverride ? Number(amountOverride) : Number(amount);
-                    const isEligible = localFinalAmount >= (config.mysteryBox?.minAmount || 0);
-
-                    if (shouldGenerateMB && config.mysteryBox?.enabled && isEligible && isInsideWindow) {
+                    if (generatedMbId) {
                         inboxMsg += "\n\n🎁 ¡Has ganado una Caja Sorpresa! Ingresá a la app para jugar.";
                     }
                     tx.set(clientRef.collection('inbox').doc(), {
-                        title: '¡Puntos Sumados! 💰', body: inboxMsg,
-                        url: '/', type: 'pointsAdded', read: false, date: admin.firestore.FieldValue.serverTimestamp()
+                        title: generatedMbId ? '¡Puntos y Caja Sorpresa! 🎁' : '¡Puntos Sumados! 💰',
+                        body: inboxMsg,
+                        url: generatedMbId ? `/play/${generatedMbId}` : '/',
+                        type: 'pointsAdded', read: false, date: admin.firestore.FieldValue.serverTimestamp()
                     });
                 }
 
@@ -919,6 +1010,9 @@ export default async function handler(req, res) {
                     zeroUpdate.accumulated_balance_updated_at = admin.firestore.FieldValue.serverTimestamp();
                     zeroUpdate.lastPurchaseDate = admin.firestore.Timestamp.fromDate(recordDate);
                     zeroUpdate.updatedAt = admin.firestore.FieldValue.serverTimestamp();
+                }
+                if (generatedMbId && mbOutcome.isManualBox) {
+                    zeroUpdate.lastManualMysteryBoxAt = admin.firestore.FieldValue.serverTimestamp();
                 }
                 if (referrerSnap && referrerSnap.exists) {
                     zeroUpdate['referralStats.processed'] = true;
@@ -944,7 +1038,18 @@ export default async function handler(req, res) {
                         accumulatedDelta: newAccumulatedBalance - currentAccumulated,
                         ventaId: metadata?.ventaId || null,
                         source: metadata?.source || null,
-                        mysteryBoxId: generatedMbId
+                        mysteryBoxId: generatedMbId,
+                        mysteryBoxIsManual: Boolean(generatedMbId && mbOutcome.isManualBox)
+                    });
+                }
+                if (generatedMbId && !skipNotifications) {
+                    tx.set(clientRef.collection('inbox').doc(), {
+                        title: '¡Ganaste una Caja Sorpresa! 🎁',
+                        body: '🎁 ¡Has ganado una Caja Sorpresa en tu compra! Ingresá a la app para jugar.',
+                        url: `/play/${generatedMbId}`,
+                        type: 'pointsAdded',
+                        read: false,
+                        date: admin.firestore.FieldValue.serverTimestamp()
                     });
                 }
                 result.ok = true;
@@ -1121,6 +1226,15 @@ export default async function handler(req, res) {
                     amount: Number(finalAmount),
                     status: 'pending',
                     pointsWon: 0,
+                    isManualBox: Boolean(mbOutcome.isManualBox),
+                    triggerType: mbOutcome.triggerType || 'auto',
+                    ...(mbOutcome.isManualBox ? {
+                        manualMinPoints: mbOutcome.manualMinPoints,
+                        manualMaxPoints: mbOutcome.manualMaxPoints
+                    } : {
+                        tierMinAmount: mbOutcome.tierMinAmount ?? 0,
+                        tierProbabilityPct: mbOutcome.tierProbabilityPct ?? 100
+                    }),
                     expiresAt: admin.firestore.Timestamp.fromDate(mbExpiresAt),
                     resendExpiresAt: admin.firestore.Timestamp.fromDate(mbResendExpiresAt),
                     createdAt: admin.firestore.FieldValue.serverTimestamp(),
@@ -1128,6 +1242,11 @@ export default async function handler(req, res) {
                 });
                 result.mysteryBoxGenerated = true;
                 result.mysteryBoxId = generatedMbId;
+                result.mysteryBoxIsManual = Boolean(mbOutcome.isManualBox);
+                result.mysteryBoxTriggerType = mbOutcome.triggerType || 'auto';
+                result.mysteryBoxManualRange = mbOutcome.isManualBox
+                    ? { min: mbOutcome.manualMinPoints, max: mbOutcome.manualMaxPoints }
+                    : null;
                 result.showMysteryBoxAlert = true;
             }
         });
@@ -1264,11 +1383,13 @@ export default async function handler(req, res) {
             const templates = messagingCfg.templates || {};
 
             // Permitimos el envío manual si applyWhatsApp es true, incluso si el canal está desactivado globalmente
-            if (applyWhatsApp && points > 0) {
+            if (applyWhatsApp && (points > 0 || result.mysteryBoxGenerated)) {
                 // Si está configurado usamos el template, si no, un mensaje por defecto
-                let waMsg = templates[event] || "¡Sumaste {puntos} puntos! Tu saldo actual es {saldo}.";
                 const fullName = result.guestData.name || result.guestData.nombre || 'Cliente';
                 const firstName = fullName.split(' ')[0];
+                let waMsg = points > 0
+                    ? (templates[event] || "¡Sumaste {puntos} puntos! Tu saldo actual es {saldo}.")
+                    : `¡Hola ${firstName}! Tu compra quedó registrada en ${config.siteName || 'Club Fidelidad'}.`;
 
                 waMsg = waMsg.replace(/{nombre}/g, firstName)
                     .replace(/{nombre_completo}/g, fullName)
@@ -1313,10 +1434,12 @@ export default async function handler(req, res) {
             const notifications = [];
 
             // --- 6.1 NOTIFICACIÓN AL CLIENTE (INVITADO) ---
-            if (points > 0 && !skipNotifications) {
-                let unifiedMsg = templates[event] || "¡Sumaste {puntos} puntos! Tu saldo actual es {saldo}.";
+            if ((points > 0 || result.mysteryBoxGenerated) && !skipNotifications) {
                 const fullName = result.guestData.name || result.guestData.nombre || 'Cliente';
                 const firstName = fullName.split(' ')[0];
+                let unifiedMsg = points > 0
+                    ? (templates[event] || "¡Sumaste {puntos} puntos! Tu saldo actual es {saldo}.")
+                    : `¡Hola ${firstName}! Tenés una sorpresa esperando en ${config.siteName || 'Club Fidelidad'}.`;
 
                 unifiedMsg = unifiedMsg.replace(/{nombre}/g, firstName)
                     .replace(/{nombre_completo}/g, fullName)
@@ -1335,6 +1458,7 @@ export default async function handler(req, res) {
 
                 const isPushConfigured = messagingCfg.pushEnabled !== false && channels.includes('push');
                 const isEmailConfigured = messagingCfg.emailEnabled !== false && channels.includes('email');
+                const mbPlayUrl = result.mysteryBoxGenerated && result.mysteryBoxId ? `/play/${result.mysteryBoxId}` : '/';
 
                 if (isPushConfigured) {
                     notifications.push(
@@ -1343,12 +1467,19 @@ export default async function handler(req, res) {
                             headers: { 'Content-Type': 'application/json', ...internalAuth },
                             body: JSON.stringify({
                                 clienteId: targetUid, 
-                                title: result.mysteryBoxGenerated ? '¡Puntos y Caja Sorpresa! 🎁✨' : '¡Puntos Sumados! 🌟', 
+                                title: result.mysteryBoxGenerated
+                                    ? (points > 0 ? '¡Puntos y Caja Sorpresa! 🎁✨' : '¡Te salió una Caja Sorpresa! 🎁✨')
+                                    : '¡Puntos Sumados! 🌟', 
                                 body: unifiedMsg,
                                 icon: config.logoUrl || '/pwa-192x192.png',
-                                click_action: '/',
+                                click_action: mbPlayUrl,
                                 points, executor,
-                                extraData: { skipInbox: true, source: 'extension_or_panel' }
+                                extraData: {
+                                    skipInbox: true,
+                                    source: 'extension_or_panel',
+                                    url: mbPlayUrl,
+                                    ...(result.mysteryBoxId ? { mysteryBoxId: result.mysteryBoxId } : {})
+                                }
                             })
                         }).then(() => {
                             result.auditDetails.push({ userId: targetUid, userName: result.guestData.name, action: 'push_sent', status: 'success' });
@@ -1379,7 +1510,10 @@ export default async function handler(req, res) {
                                 to: result.guestData.email,
                                 templateId: 'manual_override',
                                 points, executor,
-                                templateData: { subject: '¡Has sumado puntos! 💰', htmlContent: unifiedMsg }
+                                templateData: {
+                                    subject: result.mysteryBoxGenerated ? '¡Sumaste puntos y ganaste una Caja Sorpresa! 🎁' : '¡Has sumado puntos! 💰',
+                                    htmlContent: unifiedMsg
+                                }
                             })
                         }).then(async (emailRes) => {
                             if (!emailRes.ok) {

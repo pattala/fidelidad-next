@@ -91,13 +91,20 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
         enabled: false,
         minAmount: 15000,
         pointsExpirationDays: 15,
-        chanceDeadlineHours: 24,
-        resendDeadlineHours: 24,
+        chanceDeadlineMinutes: 60,
+        resendDeadlineMinutes: 60,
+        enableCashierAlert: true,
+        cashierDecision: false,
         cashierMessage: "Avisar al cliente de la Caja Sorpresa",
+        triggerTiers: [],
+        allowCashierManualBox: true,
+        manualMinPoints: 2,
+        manualMaxPoints: 5,
+        manualCooldownHours: 24,
         prizeScales: [
-            { id: 'sc1', minPoints: 1, maxPoints: 5, probabilityPct: 70 },
-            { id: 'sc2', minPoints: 6, maxPoints: 10, probabilityPct: 20 },
-            { id: 'sc3', minPoints: 15, maxPoints: 15, probabilityPct: 10 }
+            { id: 'sc1', minPoints: 3, maxPoints: 8, probabilityPct: 70 },
+            { id: 'sc2', minPoints: 10, maxPoints: 18, probabilityPct: 22 },
+            { id: 'sc3', minPoints: 30, maxPoints: 50, probabilityPct: 8 }
         ]
     }
 };

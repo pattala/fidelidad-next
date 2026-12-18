@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Calculator, DollarSign, Gift, X, CheckCircle, HelpCircle, Star, TrendingUp, AlertCircle, Activity, Ticket, Sliders, Trash2 } from 'lucide-react';
+import { Calculator, DollarSign, Gift, X, CheckCircle, HelpCircle, Star, TrendingUp, AlertCircle, Activity, Ticket, Sliders, Trash2, Sparkles } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { AppConfig } from '../../../types';
+import { MasterCalculatorGuideModal } from './MasterCalculatorGuideModal';
 
 interface MasterCalculatorModalProps {
     isOpen: boolean;
@@ -51,6 +52,7 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
     ]);
     const [newVoucherValue, setNewVoucherValue] = useState('');
     const [isSaving, setIsSaving] = useState(false);
+    const [showGuide, setShowGuide] = useState(false);
     const prevOpenRef = useRef(false);
 
     // --- DISTRIBUTION (EQUALIZER) ---
@@ -169,6 +171,23 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
         setDistributionPct(newDist);
     };
 
+    const handleApplyPresetCasaPastas = () => {
+        setPresupuestoMode('pct');
+        setFacturacionBruta(5000000);
+        setPorcentajeCeder(3);
+        setTasaCanje(80);
+        setMoneyPerPoint(100);
+        setMargenBruto(40);
+        setUmbralMultiplicador(6);
+        setPhysicalRewards([
+            { id: 'p_queso', name: 'Queso Rayado 100 Gr', publicPrice: 4900, perceivedReturn: 10, internalCost: 2200 },
+            { id: 'p_ravioles', name: 'Ravioles Franccesca (Clásicos)', publicPrice: 6900, perceivedReturn: 10, internalCost: 2600 },
+            { id: 'p_noquis', name: 'Ñoquis Franccesca', publicPrice: 8900, perceivedReturn: 10, internalCost: 3800 }
+        ]);
+        setVouchers([{ id: 'v_2000', value: 2000 }]);
+        setDistributionPct({ p_queso: 30, v_2000: 35, p_ravioles: 20, p_noquis: 15 });
+    };
+
     const handleSave = async () => {
         if (isSaving) return;
         const distribucionFinal = allItems.map(item => {
@@ -246,9 +265,19 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
                                 <p className="text-slate-400 text-xs font-medium">Modelá tus reglas, premios y presupuesto "de un vistazo".</p>
                             </div>
                         </div>
-                        <button type="button" onClick={onClose} className="w-10 h-10 flex items-center justify-center bg-slate-800 hover:bg-slate-700 rounded-xl transition-colors text-slate-300">
-                            <X size={20} />
-                        </button>
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setShowGuide(true)}
+                                className="px-3.5 py-2 flex items-center gap-2 bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/30 rounded-xl transition-colors text-indigo-200 text-xs font-black"
+                                title="Ver guía paso a paso, fórmulas de ROI y matriz de márgenes/puntos"
+                            >
+                                <HelpCircle size={18} /> Guía y Matriz
+                            </button>
+                            <button type="button" onClick={onClose} className="w-10 h-10 flex items-center justify-center bg-slate-800 hover:bg-slate-700 rounded-xl transition-colors text-slate-300">
+                                <X size={20} />
+                            </button>
+                        </div>
                     </div>
 
                     {/* KPI STRIP */}
@@ -362,24 +391,34 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
 
                         {/* COLUMN 2: REWARDS & VOUCHERS SETUP */}
                         <div className="flex-1 border-r border-slate-200 bg-slate-50/50 p-6 overflow-y-auto">
-                            <div className="flex items-center justify-between gap-2 mb-6">
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-6">
                                 <h3 className="text-sm font-black text-slate-800 uppercase tracking-widest flex items-center gap-2">
                                     <Gift className="text-pink-500" size={18} /> 2. Crear Catálogo de Premios
                                 </h3>
-                                {(physicalRewards.length > 0 || vouchers.length > 0) && (
+                                <div className="flex items-center gap-2">
                                     <button
                                         type="button"
-                                        onClick={() => {
-                                            setPhysicalRewards([]);
-                                            setVouchers([]);
-                                            setDistributionPct({});
-                                        }}
-                                        className="flex items-center gap-1 text-[10px] font-bold bg-rose-50 text-rose-600 border border-rose-200 px-2.5 py-1.5 rounded-lg hover:bg-rose-100 transition-colors"
-                                        title="Quitar todos los premios y vouchers actuales de la calculadora"
+                                        onClick={handleApplyPresetCasaPastas}
+                                        className="flex items-center gap-1 text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-1.5 rounded-lg hover:bg-emerald-100 transition-colors"
+                                        title="Cargar plantilla sugerida: $100 = 1 pt · 40% margen piso · x6"
                                     >
-                                        <Trash2 size={12} /> Vaciar todo
+                                        <Sparkles size={12} /> Plantilla 40%
                                     </button>
-                                )}
+                                    {(physicalRewards.length > 0 || vouchers.length > 0) && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setPhysicalRewards([]);
+                                                setVouchers([]);
+                                                setDistributionPct({});
+                                            }}
+                                            className="flex items-center gap-1 text-[10px] font-bold bg-rose-50 text-rose-600 border border-rose-200 px-2.5 py-1.5 rounded-lg hover:bg-rose-100 transition-colors"
+                                            title="Quitar todos los premios y vouchers actuales de la calculadora"
+                                        >
+                                            <Trash2 size={12} /> Vaciar todo
+                                        </button>
+                                    )}
+                                </div>
                             </div>
 
                             {/* PHYSICAL REWARDS */}
@@ -750,6 +789,25 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
                     </div>
                 </div>
             </div>
+
+            <MasterCalculatorGuideModal
+                isOpen={showGuide}
+                onClose={() => setShowGuide(false)}
+                facturacionBruta={facturacionBruta}
+                presupuestoMode={presupuestoMode}
+                porcentajeCeder={porcentajeCeder}
+                presupuestoMensual={presupuestoMensual}
+                moneyPerPoint={moneyPerPoint}
+                tasaCanje={tasaCanje}
+                bolsaPuntosMensual={bolsaPuntosMensual}
+                valorPuntoReal={valorPuntoReal}
+                margenBruto={margenBruto}
+                umbralMultiplicador={umbralMultiplicador}
+                valorMostradorTotal={valorMostradorTotal}
+                onApplyMargin={(m) => setMargenBruto(m)}
+                onApplyFactor={(f) => setUmbralMultiplicador(f)}
+                onApplyPresetCasaPastas={handleApplyPresetCasaPastas}
+            />
         </div>
     );
 };

@@ -153,8 +153,21 @@ export interface AppConfig {
         bolsaMensualPuntos: number;
         facturacionEstimada?: number;
         presupuestoEstimado?: number;
+        tasaCanje?: number;
+        margenBruto?: number;
         umbralMultiplicador?: number;
-        distribucionNiveles?: Array<{id: string, nombre: string, costo: number, pct: number}>;
+        distribucionNiveles?: Array<{
+            id: string;
+            nombre: string;
+            costo: number;
+            pct: number;
+            type?: string;
+            publicPrice?: number;
+            perceivedReturn?: number;
+            internalCost?: number;
+            voucherValue?: number;
+            manualPointsOverride?: number;
+        }>;
     };
 
     // Extended Branding

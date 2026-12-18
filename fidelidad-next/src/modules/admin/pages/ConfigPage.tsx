@@ -538,14 +538,32 @@ export const ConfigPage = () => {
                 </div>
             </div>
 
-            <form onSubmit={handleSave} className="animate-fade-in">
+            <MasterCalculatorModal
+                isOpen={showCalculator}
+                onClose={() => setShowCalculator(false)}
+                config={config}
+                onSave={async (newConfig) => {
+                    if (role !== 'admin' || isReadOnly) {
+                        toast.error('No tienes permisos para guardar cambios.');
+                        throw new Error('Permisos insuficientes');
+                    }
+                    const updatedConfig: AppConfig = {
+                        ...config,
+                        ...newConfig,
+                        pointValue: Number(newConfig.pointValue ?? config.pointValue ?? 0),
+                    };
+                    try {
+                        await ConfigService.save(updatedConfig);
+                        setConfig(updatedConfig);
+                        toast.success('¡Criterios guardados y aplicados al sistema!');
+                    } catch (err) {
+                        toast.error('Error al guardar los criterios en la base de datos.');
+                        throw err;
+                    }
+                }}
+            />
 
-                <MasterCalculatorModal
-                    isOpen={showCalculator}
-                    onClose={() => setShowCalculator(false)}
-                    config={config}
-                    onSave={(newConfig) => setConfig({ ...config, ...newConfig })}
-                />
+            <form onSubmit={handleSave} className="animate-fade-in">
 
                 {/* Pestaña: REGLAS DEL JUEGO (Lo que pidió el usuario) */}
                 {activeTab === 'rules' && (

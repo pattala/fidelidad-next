@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Calculator, DollarSign, Gift, X, CheckCircle, HelpCircle, Star, TrendingUp, AlertCircle, Activity, Ticket, Sliders } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Calculator, DollarSign, Gift, X, CheckCircle, HelpCircle, Star, TrendingUp, AlertCircle, Activity, Ticket, Sliders, Trash2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { AppConfig } from '../../../types';
 
@@ -7,7 +7,7 @@ interface MasterCalculatorModalProps {
     isOpen: boolean;
     onClose: () => void;
     config: AppConfig;
-    onSave: (newConfig: Partial<AppConfig>) => void;
+    onSave: (newConfig: Partial<AppConfig>) => void | Promise<void>;
 }
 
 interface PhysicalReward {
@@ -50,6 +50,8 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
         { id: 'v2', value: 5000 }
     ]);
     const [newVoucherValue, setNewVoucherValue] = useState('');
+    const [isSaving, setIsSaving] = useState(false);
+    const prevOpenRef = useRef(false);
 
     // --- DISTRIBUTION (EQUALIZER) ---
     const [distributionPct, setDistributionPct] = useState<Record<string, number>>({
@@ -102,17 +104,24 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
     }, [allItems, distributionPct, physicalRewards, vouchers, presupuestoMensual]);
 
     useEffect(() => {
-        if (isOpen && config) {
-            setMoneyPerPoint(config.pointsMoneyBase || 1000);
+        const justOpened = isOpen && !prevOpenRef.current;
+        prevOpenRef.current = isOpen;
+        if (justOpened && config) {
+            const perPeso = Number(config.pointsPerPeso) || 1;
+            const moneyBase = Number(config.pointsMoneyBase) || 1000;
+            setMoneyPerPoint(perPeso > 0 ? Math.round((moneyBase / perPeso) * 100) / 100 : moneyBase);
             if (config.budgetMode) setPresupuestoMode(config.budgetMode);
-            if (config.budgetPercentage) setPorcentajeCeder(config.budgetPercentage);
-            if (config.budgetFixedAmount) setPresupuestoFijo(config.budgetFixedAmount);
+            if (config.budgetPercentage !== undefined) setPorcentajeCeder(config.budgetPercentage);
+            if (config.budgetFixedAmount !== undefined) setPresupuestoFijo(config.budgetFixedAmount);
             if (config.masterCalculatorSettings) {
-                if (config.masterCalculatorSettings.facturacionEstimada) setFacturacionBruta(config.masterCalculatorSettings.facturacionEstimada);
-                if (config.masterCalculatorSettings.umbralMultiplicador) setUmbralMultiplicador(config.masterCalculatorSettings.umbralMultiplicador);
-                
-                const niveles = config.masterCalculatorSettings.distribucionNiveles;
-                if (niveles && niveles.length > 0) {
+                const mc = config.masterCalculatorSettings;
+                if (mc.facturacionEstimada !== undefined) setFacturacionBruta(mc.facturacionEstimada);
+                if (mc.tasaCanje !== undefined) setTasaCanje(mc.tasaCanje);
+                if (mc.margenBruto !== undefined) setMargenBruto(mc.margenBruto);
+                if (mc.umbralMultiplicador !== undefined) setUmbralMultiplicador(mc.umbralMultiplicador);
+
+                const niveles = mc.distribucionNiveles;
+                if (Array.isArray(niveles)) {
                     const newPhysical: PhysicalReward[] = [];
                     const newVouchers: VoucherReward[] = [];
                     const newDist: Record<string, number> = {};
@@ -133,7 +142,7 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
                                 name: n.nombre,
                                 publicPrice: n.publicPrice || 1000,
                                 perceivedReturn: n.perceivedReturn || 10,
-                                internalCost: n.internalCost || 300,
+                                internalCost: n.internalCost ?? 300,
                                 manualPointsOverride: n.manualPointsOverride
                             });
                         }
@@ -160,7 +169,8 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
         setDistributionPct(newDist);
     };
 
-    const handleSave = () => {
+    const handleSave = async () => {
+        if (isSaving) return;
         const distribucionFinal = allItems.map(item => {
             const isPhysical = item.type === 'physical';
             const phys = isPhysical ? physicalRewards.find(p => p.id === item.id) : null;
@@ -187,24 +197,35 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
             return res;
         });
 
-        onSave({
-            pointCalculationMethod: 'manual',
-            pointsMoneyBase: moneyPerPoint,
-            useAutomaticPointValue: false,
-            pointValue: valorPuntoReal, 
-            budgetMode: presupuestoMode,
-            budgetPercentage: porcentajeCeder,
-            budgetFixedAmount: presupuestoFijo,
-            masterCalculatorSettings: {
-                baseCalculo: 'dashboard_unified',
-                bolsaMensualPuntos: bolsaPuntosMensual,
-                presupuestoEstimado: presupuestoMensual,
-                facturacionEstimada: facturacionBruta,
-                umbralMultiplicador: umbralMultiplicador,
-                distribucionNiveles: distribucionFinal
-            }
-        });
-        onClose();
+        const safePointValue = Number.isFinite(valorPuntoReal) ? Math.round(valorPuntoReal * 10000) / 10000 : 0;
+        setIsSaving(true);
+        try {
+            await onSave({
+                pointCalculationMethod: 'manual',
+                pointsMoneyBase: moneyPerPoint,
+                pointsPerPeso: 1,
+                useAutomaticPointValue: false,
+                pointValue: safePointValue,
+                budgetMode: presupuestoMode,
+                budgetPercentage: porcentajeCeder,
+                budgetFixedAmount: presupuestoFijo,
+                masterCalculatorSettings: {
+                    baseCalculo: 'dashboard_unified',
+                    bolsaMensualPuntos: Math.round(bolsaPuntosMensual),
+                    presupuestoEstimado: Math.round(presupuestoMensual),
+                    facturacionEstimada: facturacionBruta,
+                    tasaCanje,
+                    margenBruto,
+                    umbralMultiplicador: umbralMultiplicador,
+                    distribucionNiveles: distribucionFinal
+                }
+            });
+            onClose();
+        } catch (err) {
+            console.error('Error aplicando criterios de Gamificación Financiera:', err);
+        } finally {
+            setIsSaving(false);
+        }
     };
 
     if (!isOpen) return null;
@@ -255,8 +276,8 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
                             <p className="text-[10px] text-slate-500 mt-1">Lo que te cuesta cada punto emitido</p>
                         </div>
                         <div className="p-4 bg-indigo-600/20 flex flex-col justify-center">
-                            <button onClick={handleSave} className="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-3 rounded-xl transition-colors flex items-center justify-center gap-2 shadow-lg shadow-indigo-900/20">
-                                <CheckCircle size={18} /> Aplicar al Sistema
+                            <button type="button" onClick={handleSave} disabled={isSaving} className="w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-bold py-3 rounded-xl transition-colors flex items-center justify-center gap-2 shadow-lg shadow-indigo-900/20">
+                                <CheckCircle size={18} /> {isSaving ? 'Guardando...' : 'Aplicar y Guardar'}
                             </button>
                         </div>
                     </div>
@@ -277,8 +298,8 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
                                     <div className="flex justify-between items-center mb-4">
                                         <label className="text-xs font-bold text-slate-500 uppercase">Presupuesto</label>
                                         <div className="flex bg-slate-200 p-1 rounded-lg">
-                                            <button onClick={() => setPresupuestoMode('pct')} className={`px-2 py-1 text-[10px] font-bold rounded ${presupuestoMode === 'pct' ? 'bg-white shadow text-slate-800' : 'text-slate-500'}`}>% Venta</button>
-                                            <button onClick={() => setPresupuestoMode('fixed')} className={`px-2 py-1 text-[10px] font-bold rounded ${presupuestoMode === 'fixed' ? 'bg-white shadow text-slate-800' : 'text-slate-500'}`}>Fijo</button>
+                                            <button type="button" onClick={() => setPresupuestoMode('pct')} className={`px-2 py-1 text-[10px] font-bold rounded ${presupuestoMode === 'pct' ? 'bg-white shadow text-slate-800' : 'text-slate-500'}`}>% Venta</button>
+                                            <button type="button" onClick={() => setPresupuestoMode('fixed')} className={`px-2 py-1 text-[10px] font-bold rounded ${presupuestoMode === 'fixed' ? 'bg-white shadow text-slate-800' : 'text-slate-500'}`}>Fijo</button>
                                         </div>
                                     </div>
                                     
@@ -341,9 +362,25 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
 
                         {/* COLUMN 2: REWARDS & VOUCHERS SETUP */}
                         <div className="flex-1 border-r border-slate-200 bg-slate-50/50 p-6 overflow-y-auto">
-                            <h3 className="text-sm font-black text-slate-800 uppercase tracking-widest flex items-center gap-2 mb-6">
-                                <Gift className="text-pink-500" size={18} /> 2. Crear Catálogo de Premios
-                            </h3>
+                            <div className="flex items-center justify-between gap-2 mb-6">
+                                <h3 className="text-sm font-black text-slate-800 uppercase tracking-widest flex items-center gap-2">
+                                    <Gift className="text-pink-500" size={18} /> 2. Crear Catálogo de Premios
+                                </h3>
+                                {(physicalRewards.length > 0 || vouchers.length > 0) && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setPhysicalRewards([]);
+                                            setVouchers([]);
+                                            setDistributionPct({});
+                                        }}
+                                        className="flex items-center gap-1 text-[10px] font-bold bg-rose-50 text-rose-600 border border-rose-200 px-2.5 py-1.5 rounded-lg hover:bg-rose-100 transition-colors"
+                                        title="Quitar todos los premios y vouchers actuales de la calculadora"
+                                    >
+                                        <Trash2 size={12} /> Vaciar todo
+                                    </button>
+                                )}
+                            </div>
 
                             {/* PHYSICAL REWARDS */}
                             <div className="mb-8">
@@ -372,7 +409,7 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
                                                         }} 
                                                         className="font-black text-base text-slate-800 bg-transparent border-none outline-none focus:ring-2 focus:ring-pink-100 rounded px-1 -ml-1 w-full" 
                                                     />
-                                                    <button onClick={() => setPhysicalRewards(physicalRewards.filter(r => r.id !== reward.id))} className="text-slate-400 hover:text-red-500 transition-colors ml-2"><X size={16}/></button>
+                                                    <button type="button" onClick={() => setPhysicalRewards(physicalRewards.filter(r => r.id !== reward.id))} className="text-slate-400 hover:text-red-500 transition-colors ml-2"><X size={16}/></button>
                                                 </div>
 
                                                 <div className="grid grid-cols-3 gap-3 mb-4">
@@ -423,6 +460,7 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
                                                                 Precio App
                                                                 {isOverridden && (
                                                                     <button 
+                                                                        type="button"
                                                                         onClick={() => {
                                                                             const newArr = [...physicalRewards];
                                                                             const idx = newArr.findIndex(r => r.id === reward.id);
@@ -502,6 +540,7 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
                                             className="flex-1 bg-white border border-slate-200 rounded-lg p-2 font-bold text-sm outline-none focus:border-pink-500"
                                         />
                                         <button 
+                                            type="button"
                                             onClick={() => {
                                                 if (newPhysicalName.trim()) {
                                                     const newId = `p${Date.now()}`;
@@ -559,6 +598,7 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
                                                                 Precio App
                                                                 {isOverridden && (
                                                                     <button 
+                                                                        type="button"
                                                                         onClick={() => {
                                                                             const newArr = [...vouchers];
                                                                             const idx = newArr.findIndex(x => x.id === v.id);
@@ -595,7 +635,7 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
                                                                 {roi > 0 ? '+' : ''}${Math.floor(roi).toLocaleString()}
                                                             </p>
                                                         </div>
-                                                        <button onClick={() => setVouchers(vouchers.filter(x => x.id !== v.id))} className="text-slate-300 hover:text-red-500 ml-2"><X size={16}/></button>
+                                                        <button type="button" onClick={() => setVouchers(vouchers.filter(x => x.id !== v.id))} className="text-slate-300 hover:text-red-500 ml-2"><X size={16}/></button>
                                                     </div>
                                                 </div>
                                                 <div className="bg-slate-50 border border-slate-100 rounded-lg p-2 text-center">
@@ -617,6 +657,7 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
                                             />
                                         </div>
                                         <button 
+                                            type="button"
                                             onClick={() => {
                                                 if (Number(newVoucherValue) > 0) {
                                                     const newId = `v${Date.now()}`;
@@ -640,7 +681,7 @@ export const MasterCalculatorModal = ({ isOpen, onClose, config, onSave }: Maste
                                 <h3 className="text-sm font-black text-slate-800 uppercase tracking-widest flex items-center gap-2">
                                     <Sliders className="text-emerald-500" size={18} /> 3. Ecualizador Global
                                 </h3>
-                                <button onClick={handleAutoEqualize} className="text-[10px] font-bold bg-slate-100 text-slate-600 px-3 py-1.5 rounded-lg hover:bg-slate-200 transition-colors">
+                                <button type="button" onClick={handleAutoEqualize} className="text-[10px] font-bold bg-slate-100 text-slate-600 px-3 py-1.5 rounded-lg hover:bg-slate-200 transition-colors">
                                     Repartir en partes iguales
                                 </button>
                             </div>

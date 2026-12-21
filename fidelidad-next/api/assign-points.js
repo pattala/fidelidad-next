@@ -5,7 +5,7 @@
 
 import admin from "firebase-admin";
 import { updateNextExpirationDate, getValidityDays } from "../utils/_expiration-utils.js";
-import { getEffectiveDate, getTrueEffectiveDate, isInsideTimeWindow } from "../utils/timeUtils.js";
+import { getEffectiveDate, getTrueEffectiveDate, isInsideTimeWindow, computeOffsetDaysFromDate } from "../utils/timeUtils.js";
 import { extractPosSkus } from "../utils/skuUtils.js";
 
 // ---------- Firebase Admin ----------
@@ -623,6 +623,9 @@ export default async function handler(req, res) {
     if (req.query?.action === 'reverse' || req.body?.action === 'reverse') {
         return reversePointsHandler(req, res);
     }
+    if (req.query?.action === 'sync_simulator' || req.body?.action === 'sync_simulator') {
+        return syncSimulatorHandler(req, res);
+    }
 
     try {
         const db = getDb();
@@ -680,7 +683,7 @@ export default async function handler(req, res) {
         // Se define aquí arriba para usar en todos los modos (Admin, Usuario, Reglas)
         const now = await getEffectiveDate(db, req.body?.simulatedDate);
         const trueNow = await getTrueEffectiveDate(db, req.body?.simulatedDate);
-        const todayStr = now.toISOString().split('T')[0];
+        const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
         if (isAdmin && finalAmount) {
             let basePoints = 0;
@@ -891,6 +894,7 @@ export default async function handler(req, res) {
             const startConfig = config.messaging?.engineAllowedStartHour ?? 6;
             const endConfig = config.messaging?.engineAllowedEndHour ?? 6;
             const isInsideWindow = isInsideTimeWindow(startConfig, endConfig, now);
+            const isExplicitSimulatedDate = Boolean(req.body?.simulatedDate);
             const mbOutcome = resolveMysteryBoxOutcome({
                 mysteryBoxConfig: config.mysteryBox,
                 finalAmount,
@@ -898,7 +902,7 @@ export default async function handler(req, res) {
                 forceManualMysteryBox: Boolean(forceManualMysteryBox),
                 clientData: cData,
                 isInsideWindow,
-                nowMs: Date.now()
+                nowMs: trueNow.getTime()
             });
             let generatedMbId = null;
             if (mbOutcome.shouldGenerate) {
@@ -907,6 +911,10 @@ export default async function handler(req, res) {
             if (mbOutcome.blockedReason === 'manual_cooldown') {
                 result.mysteryBoxManualBlockedReason = 'cooldown';
             }
+
+            const manualMbTs = isExplicitSimulatedDate
+                ? admin.firestore.Timestamp.fromDate(trueNow)
+                : admin.firestore.FieldValue.serverTimestamp();
 
             const historyRef = idempRef || clientRef.collection('points_history').doc();
             const moneySpent = req.body?.moneySpent || (reason === 'external_integration' && finalAmount ? Number(finalAmount) : 0);
@@ -925,7 +933,7 @@ export default async function handler(req, res) {
                     [`rewards_awarded.${reason}`]: true,
                     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
                     lastPurchaseDate: admin.firestore.Timestamp.fromDate(recordDate),
-                    ...(generatedMbId && mbOutcome.isManualBox ? { lastManualMysteryBoxAt: admin.firestore.FieldValue.serverTimestamp() } : {}),
+                    ...(generatedMbId && mbOutcome.isManualBox ? { lastManualMysteryBoxAt: manualMbTs } : {}),
                     // Limitamos el historial rápido a los últimos 100 movimientos para fluidez en la App
                     historialPuntos: [...(cData.historialPuntos || []), {
                         fechaObtencion: admin.firestore.Timestamp.fromDate(recordDate),
@@ -1012,7 +1020,7 @@ export default async function handler(req, res) {
                     zeroUpdate.updatedAt = admin.firestore.FieldValue.serverTimestamp();
                 }
                 if (generatedMbId && mbOutcome.isManualBox) {
-                    zeroUpdate.lastManualMysteryBoxAt = admin.firestore.FieldValue.serverTimestamp();
+                    zeroUpdate.lastManualMysteryBoxAt = manualMbTs;
                 }
                 if (referrerSnap && referrerSnap.exists) {
                     zeroUpdate['referralStats.processed'] = true;
@@ -1969,5 +1977,63 @@ export async function reversePointsHandler(req, res, deps = {}) {
         const status = error.statusCode || 500;
         console.error("reverse-points error:", error);
         return res.status(status).json({ ok: false, error: error.message });
+    }
+}
+
+/**
+ * Sincroniza el simulador global de Fidelidad (`config/general`) desde el POS en Desarrollo.
+ * Calcula `simulatedOffsetDays` en función de la fecha operativa del POS (en huso de Argentina).
+ */
+export async function syncSimulatorHandler(req, res, deps = {}) {
+    if (req.method !== "POST") {
+        return res.status(405).json({ ok: false, error: "Method Not Allowed" });
+    }
+    try {
+        const apiKey = req.headers?.["x-api-key"];
+        const expectedKey = deps.apiSecretKey !== undefined ? deps.apiSecretKey : process.env.API_SECRET_KEY;
+        if (!apiKey || !expectedKey || apiKey !== expectedKey) {
+            return res.status(401).json({ ok: false, error: "Unauthorized" });
+        }
+
+        const { simulatedDate = null, reset = false } = req.body || {};
+        const db = deps.db || getDb();
+        const nowRef = deps.baseDate instanceof Date ? deps.baseDate : new Date();
+        const computeFn = deps.computeOffsetDaysFromDate || computeOffsetDaysFromDate;
+
+        let offsetDays = 0;
+        let cleanSimDate = null;
+
+        if (!reset && simulatedDate) {
+            const parsedOffset = computeFn(simulatedDate, nowRef);
+            if (parsedOffset === null) {
+                return res.status(400).json({ ok: false, error: "Formato de fecha simulada inválido (esperado YYYY-MM-DD)" });
+            }
+            offsetDays = parsedOffset;
+            cleanSimDate = offsetDays !== 0 ? String(simulatedDate).trim().slice(0, 10) : null;
+        }
+
+        const enabled = offsetDays !== 0;
+        const tsVal = deps.serverTimestampVal !== undefined
+            ? deps.serverTimestampVal
+            : admin.firestore.FieldValue.serverTimestamp();
+
+        const updatePayload = {
+            enableDateSimulator: enabled,
+            simulatedOffsetDays: offsetDays,
+            simulatedDatePos: cleanSimDate,
+            simulatedSyncedAt: tsVal
+        };
+
+        await db.collection("config").doc("general").set(updatePayload, { merge: true });
+
+        return res.status(200).json({
+            ok: true,
+            enabled,
+            simulatedDate: cleanSimDate,
+            offsetDays
+        });
+    } catch (error) {
+        console.error("sync-simulator error:", error);
+        return res.status(500).json({ ok: false, error: error.message });
     }
 }

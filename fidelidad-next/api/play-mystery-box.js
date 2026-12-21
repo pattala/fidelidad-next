@@ -110,6 +110,9 @@ export default async function handler(req, res) {
             console.log('[play-mystery-box] mysteryBox raw:', JSON.stringify(configData?.mysteryBox || 'MISSING'));
             
             const mysteryBoxConfig = configData?.mysteryBox || {};
+            const simOffsetDays = configData?.enableDateSimulator ? (Number(configData?.simulatedOffsetDays) || 0) : 0;
+            const effectivePlayDate = new Date(now.toDate().getTime() + (simOffsetDays * 24 * 60 * 60 * 1000));
+            const effectivePlayTs = adminApp.firestore.Timestamp.fromDate(effectivePlayDate);
             
             if (!mysteryBoxConfig.enabled) {
                 throw new Error("El sistema de Cajas Sorpresa no está habilitado en la configuración. Verificá en Ajustes > Motor de Sorteos que esté ACTIVADO.");
@@ -154,14 +157,14 @@ export default async function handler(req, res) {
             t.update(mbRef, {
                 status: 'played',
                 pointsWon,
-                playedAt: now
+                playedAt: effectivePlayTs
             });
 
             // 2. Update User Points
             if (userRef && userDoc && userDoc.exists) {
                 const userData = userDoc.data();
                 const expDays = mysteryBoxConfig.pointsExpirationDays || 15;
-                const expDate = new Date(now.toDate().getTime() + (expDays * 24 * 60 * 60 * 1000));
+                const expDate = new Date(effectivePlayDate.getTime() + (expDays * 24 * 60 * 60 * 1000));
                 
                 const expDetails = userData.expirationDetails || [];
                 expDetails.push({
@@ -187,7 +190,7 @@ export default async function handler(req, res) {
                 t.set(historyRef, {
                     type: 'credit',
                     amount: pointsWon,
-                    date: now,
+                    date: effectivePlayTs,
                     concept: data.isManualBox ? 'Premio Caja Sorpresa (Mostrador)' : 'Premio Caja Sorpresa',
                     moneySpent: 0,
                     source: data.isManualBox ? 'caja_sorpresa_muestra' : 'caja_sorpresa',

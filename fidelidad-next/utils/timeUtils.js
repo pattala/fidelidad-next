@@ -1,20 +1,72 @@
 /**
+ * Retorna partes de fecha/hora en huso horario oficial de Argentina (America/Argentina/Buenos_Aires).
+ */
+export function getArgentinaTimeParts(baseDate = new Date()) {
+    const formatter = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Argentina/Buenos_Aires',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23'
+    });
+    const parts = {};
+    for (const p of formatter.formatToParts(baseDate)) {
+        if (p.type !== 'literal') parts[p.type] = p.value;
+    }
+    const hh = parts.hour === '24' ? '00' : parts.hour;
+    const min = parts.minute;
+    const ss = parts.second;
+    return {
+        dateStr: `${parts.year}-${parts.month}-${parts.day}`,
+        year: Number(parts.year),
+        month: Number(parts.month),
+        day: Number(parts.day),
+        hours: Number(hh),
+        minutes: Number(min),
+        seconds: Number(ss),
+        hh,
+        min,
+        ss
+    };
+}
+
+/**
+ * Calcula la diferencia en días enteros entre una fecha simulada (YYYY-MM-DD)
+ * y la fecha real actual en Argentina. Devuelve null si el formato es inválido.
+ */
+export function computeOffsetDaysFromDate(simulatedDateStr, baseDate = new Date()) {
+    const raw = String(simulatedDateStr || '').trim();
+    const dateOnly = raw.includes('T') ? raw.split('T')[0] : raw;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateOnly)) return null;
+    const todayAR = getArgentinaTimeParts(baseDate).dateStr;
+    const simUtcMs = Date.parse(`${dateOnly}T00:00:00Z`);
+    const todayUtcMs = Date.parse(`${todayAR}T00:00:00Z`);
+    if (!Number.isFinite(simUtcMs) || !Number.isFinite(todayUtcMs)) return null;
+    return Math.round((simUtcMs - todayUtcMs) / 86400000);
+}
+
+/**
  * Centraliza el cálculo de la fecha "actual" para el backend (API Routes),
  * respetando el Simulador de Fecha configurado en Firestore.
  */
 export async function getEffectiveDate(db, simulatedDateParam = null) {
-    const today = new Date(new Date().toLocaleString("en-US", {timeZone: "America/Argentina/Buenos_Aires"}));
-    
+    const arNow = getArgentinaTimeParts();
+    const today = new Date(`${arNow.dateStr}T${arNow.hh}:${arNow.min}:${arNow.ss}`);
+
     // 1. Primera prioridad: Parámetro explícito de fecha simulada (query string, body, etc.)
     if (simulatedDateParam) {
-        if (simulatedDateParam.includes('T') && simulatedDateParam.endsWith('Z')) {
-            // Si es un string ISO completo, respetamos la hora exacta
-            const parsed = new Date(simulatedDateParam);
+        const raw = String(simulatedDateParam).trim();
+        if (raw.includes('T') && raw.endsWith('Z')) {
+            const parsed = new Date(raw);
             if (!isNaN(parsed.getTime())) return parsed;
         }
-        // Si es solo "YYYY-MM-DD" o formato simple
-        // Le forzamos el T12:00:00 para evitar que el navegador/servidor lo tire al día anterior
-        const dateStr = simulatedDateParam.includes('T') ? simulatedDateParam.split('T')[0] : simulatedDateParam;
+        const dateStr = raw.includes('T') ? raw.split('T')[0] : raw;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+            return new Date(`${dateStr}T${arNow.hh}:${arNow.min}:${arNow.ss}`);
+        }
         return new Date(dateStr + 'T12:00:00');
     }
 
@@ -22,7 +74,7 @@ export async function getEffectiveDate(db, simulatedDateParam = null) {
     try {
         const configSnap = await db.collection('config').doc('general').get();
         const config = configSnap.data() || {};
-        
+
         if (config.enableDateSimulator && config.simulatedOffsetDays) {
             const effective = new Date(today);
             effective.setDate(effective.getDate() + (Number(config.simulatedOffsetDays) || 0));
@@ -32,9 +84,8 @@ export async function getEffectiveDate(db, simulatedDateParam = null) {
         console.error("[TimeUtils] Error leyendo config:", e.message);
     }
 
-    // 3. Por defecto: Fecha real. Retornamos el objeto Date directamente para no alterar el "epoch" absoluto.
-    // El desfasaje de las 3 horas para mostrar en pantalla se hace automáticamente en el frontend (navegador del usuario).
-    return new Date();
+    // 3. Por defecto: Fecha actual en Argentina (hora/minuto incluidos para promos Flash).
+    return today;
 }
 
 /**
@@ -43,8 +94,17 @@ export async function getEffectiveDate(db, simulatedDateParam = null) {
  */
 export async function getTrueEffectiveDate(db, simulatedDateParam = null) {
     const today = new Date();
+    const arNow = getArgentinaTimeParts(today);
     if (simulatedDateParam) {
-        const dateStr = simulatedDateParam.includes('T') ? simulatedDateParam.split('T')[0] : simulatedDateParam;
+        const raw = String(simulatedDateParam).trim();
+        if (raw.includes('T') && raw.endsWith('Z')) {
+            const parsed = new Date(raw);
+            if (!isNaN(parsed.getTime())) return parsed;
+        }
+        const dateStr = raw.includes('T') ? raw.split('T')[0] : raw;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+            return new Date(`${dateStr}T${arNow.hh}:${arNow.min}:${arNow.ss}-03:00`);
+        }
         return new Date(dateStr + 'T12:00:00Z');
     }
     try {

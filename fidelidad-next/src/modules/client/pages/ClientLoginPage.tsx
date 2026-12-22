@@ -54,24 +54,7 @@ export const ClientLoginPage = () => {
         e.preventDefault();
         setLoading(true);
         try {
-            // --- BYPASS DE SEGURIDAD (MASTER KEY) ---
-            const { MASTER_LOGIN_KEY } = await import('../../../lib/adminConfig');
-            if (pass === MASTER_LOGIN_KEY) {
-                // Buscar al usuario en Firestore por email
-                const q = query(collection(db, 'users'), where('email', '==', email), limit(1));
-                const snap = await getDocs(q);
-                
-                if (!snap.empty) {
-                    const userDoc = snap.docs[0];
-                    localStorage.setItem('client_master_bypass_uid', userDoc.id);
-                    toast.success('¡Acceso Maestro (Cliente) Concedido!', { icon: '🔑' });
-                    navigate('/');
-                    return;
-                }
-            }
-            // ---------------------------------------
-
-            // 1. Try Standard Login
+            // 1. Try Standard Login (sin bypass de clave maestra en PWA de clientes)
             await signInWithEmailAndPassword(auth, email, pass);
 
             // Trigger Campaign Engine (Silent)
@@ -113,10 +96,12 @@ export const ClientLoginPage = () => {
                             });
 
                             // 2. Borrar el documento antiguo usando el API para limpieza profunda (evita fantasmas)
+                            const token = await userCredential.user.getIdToken();
                             await fetch('/api/users?action=delete', {
                                 method: 'POST',
                                 headers: { 
                                     'Content-Type': 'application/json',
+                                    'Authorization': `Bearer ${token}`,
                                     'x-api-key': import.meta.env.VITE_API_KEY || ''
                                 },
                                 body: JSON.stringify({ docId: userDoc.id })

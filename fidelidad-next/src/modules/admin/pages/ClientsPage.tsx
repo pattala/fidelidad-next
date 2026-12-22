@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Users, Search, Plus, Filter, Mail, Phone, MapPin, Trash2, Edit, X, Download, Gift, ArrowRight, History, Calendar, Star, CheckCircle2, AlertCircle, Camera, User, Zap, MessageCircle, Eye, Clock, RefreshCw } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { collection, addDoc, getDocs, query, orderBy, doc, deleteDoc, updateDoc, increment, runTransaction, arrayUnion, where, setDoc, collectionGroup, onSnapshot, serverTimestamp, Timestamp } from 'firebase/firestore';
+import { collection, addDoc, getDocs, query, orderBy, limit, doc, deleteDoc, updateDoc, increment, runTransaction, arrayUnion, where, setDoc, collectionGroup, onSnapshot, serverTimestamp, Timestamp } from 'firebase/firestore';
 import { db, auth } from '../../../lib/firebase';
 import { ConfigService, DEFAULT_TEMPLATES } from '../../../services/configService';
 import { NotificationService } from '../../../services/notificationService';
@@ -19,6 +19,7 @@ import { AuditService } from '../../../services/auditService';
 import { ARGENTINA_LOCATIONS } from '../../../data/locations';
 import { useAdminAuth } from '../contexts/AdminAuthContext';
 import { PhoneUtils } from '../../../utils/phoneUtils';
+import { buildUserSearchFieldsClient } from '../../../utils/searchUtils';
 
 const INITIAL_CLIENT_STATE_V1_4_33 = {
     name: '',
@@ -99,6 +100,7 @@ export const ClientsPage = () => {
     // Estados
     const [clients, setClients] = useState<Client[]>([]);
     const [loading, setLoading] = useState(false);
+    const [showingAllClients, setShowingAllClients] = useState(false);
     const [actionLoading, setActionLoading] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
     const [filterMode, setFilterMode] = useState<'all' | 'dormant'>('all');
@@ -165,15 +167,18 @@ export const ClientsPage = () => {
 
 
     // 1. Cargar Clientes y Config
-    async function fetchData(cachedSnapshot?: any) {
+    async function fetchData(cachedSnapshot?: any, forceFull = false) {
         try {
             const freshConfig = config || await ConfigService.get();
             if (!config) setConfig(freshConfig);
 
             let snapshot = cachedSnapshot;
             if (!snapshot) {
-                const q = query(collection(db, 'users'), where('role', '!=', 'admin'));
+                const q = (forceFull || showingAllClients)
+                    ? query(collection(db, 'users'), where('role', '!=', 'admin'))
+                    : query(collection(db, 'users'), orderBy('updatedAt', 'desc'), limit(50));
                 snapshot = await getDocs(q);
+                if (forceFull) setShowingAllClients(true);
             }
 
             const loadedClients = snapshot.docs.map((doc: any) => {
@@ -226,7 +231,7 @@ export const ClientsPage = () => {
             });
 
             const sortedAndFiltered = loadedClients
-                .filter((c: Client) => (c.name || c.dni))
+                .filter((c: Client) => (c as any).role !== 'admin' && (c.name || c.dni))
                 .sort((a: Client, b: Client) => {
                     const dateA = a.createdAt?.toDate ? a.createdAt.toDate().getTime() : (a.createdAt ? new Date(a.createdAt).getTime() : 0);
                     const dateB = b.createdAt?.toDate ? b.createdAt.toDate().getTime() : (b.createdAt ? new Date(b.createdAt).getTime() : 0);
@@ -252,17 +257,31 @@ export const ClientsPage = () => {
             }
         });
 
-        // Clients listener (Real-time) con filtro de rol en el servidor
-        const q = query(collection(db, 'users'), where('role', '!=', 'admin'));
-        const unsubscribe = onSnapshot(q, (snapshot) => {
-            fetchData(snapshot);
-        });
+        // Clients listener acotado en vivo a los últimos 50 actualizados (sin bajar todo el padrón cada vez)
+        if (!showingAllClients) {
+            const qRecent = query(collection(db, 'users'), orderBy('updatedAt', 'desc'), limit(50));
+            const unsubscribe = onSnapshot(qRecent, (snapshot) => {
+                fetchData(snapshot);
+            });
+            return () => {
+                unsubscribe();
+                unsubConfig();
+            };
+        }
 
+        fetchData(undefined, true);
         return () => {
-            unsubscribe();
             unsubConfig();
         };
-    }, []);
+    }, [showingAllClients]);
+
+    // Si buscan >=3 letras o activan filtro dormidos y el padrón supera los 50 visibles, cargar todo bajo demanda
+    useEffect(() => {
+        if (showingAllClients) return;
+        if (filterMode === 'dormant' || (searchTerm.trim().length >= 3 && clients.length >= 45)) {
+            setShowingAllClients(true);
+        }
+    }, [filterMode, searchTerm, clients.length, showingAllClients]);
 
     useEffect(() => {
         const queryParams = new URLSearchParams(location.search);
@@ -343,6 +362,7 @@ export const ClientsPage = () => {
                     phone: formData.phone.trim(),
                     numeroSocio: Number(formData.socioNumber),
                     socioNumber: Number(formData.socioNumber),
+                    ...buildUserSearchFieldsClient({ name: formData.name.trim(), dni: safeDni, socioNumber: formData.socioNumber }),
                     updatedAt: TimeService.now(),
                     formatted_address: formattedAddress,
                     calle: `${formData.calle} ${formData.numero}`.trim(),
@@ -789,10 +809,41 @@ export const ClientsPage = () => {
         setHistoryModalOpen(true);
     };
 
-    function handleExportExcel() {
-        AuditService.log('data_export', 'Exportación de base de clientes a Excel', [{ action: 'excel_export', status: 'success', info: `Total registros: ${clients.length}` }]);
+    async function handleExportExcel() {
+        let exportList = clients;
+        if (!showingAllClients) {
+            const toastId = toast.loading('Cargando padrón completo para exportar...');
+            try {
+                const snapAll = await getDocs(query(collection(db, 'users'), where('role', '!=', 'admin')));
+                exportList = snapAll.docs.map((d: any) => {
+                    const data = d.data();
+                    return {
+                        id: d.id,
+                        ...data,
+                        name: data.name || data.nombre || '',
+                        dni: data.dni || '',
+                        phone: data.phone || data.telefono || '',
+                        points: Math.max(0, (data.points ?? data.puntos ?? 0)),
+                        socioNumber: String(data.socioNumber || data.numeroSocio || ''),
+                        expiringPoints: data.nextExpirationAmount || 0,
+                        registrationDate: data.createdAt || data.fechaInscripcion || null,
+                        provincia: data.domicilio?.components?.provincia || data.provincia || '',
+                        partido: data.domicilio?.components?.partido || data.partido || '',
+                        localidad: data.domicilio?.components?.localidad || data.localidad || '',
+                        calle: data.domicilio?.components?.calle || data.calle || '',
+                        piso: data.domicilio?.components?.piso || data.piso || '',
+                        depto: data.domicilio?.components?.depto || data.depto || '',
+                        cp: data.domicilio?.components?.zipCode || data.cp || ''
+                    } as Client;
+                }).filter((c: any) => c.role !== 'admin' && (c.name || c.dni));
+                toast.dismiss(toastId);
+            } catch (err) {
+                toast.dismiss(toastId);
+            }
+        }
+        AuditService.log('data_export', 'Exportación de base de clientes a Excel', [{ action: 'excel_export', status: 'success', info: `Total registros: ${exportList.length}` }]);
         const headers = ['Socio', 'Nombre', 'Email', 'DNI', 'Telefono', 'Fecha Alta', 'Puntos Actuales', 'Puntos por Vencer', 'Puntos Canjeados Total', 'Valor Canjes ($)', 'Total Gastado ($ Estimado)', 'Provincia', 'Partido', 'Localidad', 'Calle', 'Piso', 'Depto', 'CP', 'Visitas', 'Ultima Conexion', 'GPS', 'Notif', 'TyC'];
-        const rows = clients.map(c => [c.socioNumber || '', c.name || '', c.email || '', c.dni || '', c.phone || '', c.registrationDate ? new Date(c.registrationDate?.toDate?.() || c.registrationDate).toLocaleDateString() : '', c.points || 0, c.expiringPoints || 0, c.redeemedPoints || 0, c.redeemedValue || 0, c.totalSpent || 0, c.provincia || '', c.partido || '', c.localidad || '', c.calle || '', c.piso || '', c.depto || '', c.cp || '', c.visitCount || 0, c.lastActive ? new Date(c.lastActive?.toDate?.() || c.lastActive).toLocaleString() : '', c.permissions?.geolocation?.status || 'pendiente', c.permissions?.notifications?.status || 'pendiente', c.termsAccepted ? 'si' : 'no']);
+        const rows = exportList.map(c => [c.socioNumber || '', c.name || '', c.email || '', c.dni || '', c.phone || '', c.registrationDate ? new Date(c.registrationDate?.toDate?.() || c.registrationDate).toLocaleDateString() : '', c.points || 0, c.expiringPoints || 0, c.redeemedPoints || 0, c.redeemedValue || 0, c.totalSpent || 0, c.provincia || '', c.partido || '', c.localidad || '', c.calle || '', c.piso || '', c.depto || '', c.cp || '', c.visitCount || 0, c.lastActive ? new Date(c.lastActive?.toDate?.() || c.lastActive).toLocaleString() : '', c.permissions?.geolocation?.status || 'pendiente', c.permissions?.notifications?.status || 'pendiente', c.termsAccepted ? 'si' : 'no']);
         const csvContent = [headers.join(';'), ...rows.map(r => r.map(v => { if (typeof v === 'number') return v.toFixed(2).replace('.', ','); return `"${v}"`; }).join(';'))].join('\n');
         const blob = new Blob(["\ufeff" + csvContent], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
@@ -912,8 +963,18 @@ export const ClientsPage = () => {
                         onChange={e => setSearchTerm(e.target.value)}
                     />
                 </div>
-                <div className="flex items-center gap-2 text-sm text-gray-500 px-2 font-medium bg-gray-50 rounded-lg">
-                    <Users size={16} /> {filteredClients.length} clientes encontrados
+                <div className="flex items-center gap-2 text-sm text-gray-500 px-3 py-2 font-medium bg-gray-50 rounded-lg">
+                    <Users size={16} />
+                    <span>{filteredClients.length} clientes{!showingAllClients ? ' (últimos 50 en vivo)' : ''}</span>
+                    {!showingAllClients && (
+                        <button
+                            type="button"
+                            onClick={() => setShowingAllClients(true)}
+                            className="ml-2 text-xs font-bold text-blue-600 hover:text-blue-700 underline"
+                        >
+                            Cargar todos
+                        </button>
+                    )}
                 </div>
             </div>
 

@@ -302,6 +302,7 @@ export const MetricsPage = () => {
 
             const allUsersSnap = await getDocs(query(collection(db, 'users'), where('role', '!=', 'admin')));
             let dormantCount = 0;
+            let pwaCountUsers = 0, localCountUsers = 0;
             let totalSystemPoints = 0, totalVirtualExpired = 0, totalProjectedNext30 = 0;
             const startOfToday = TimeService.startOfToday(), next30Days = new Date(startOfToday);
             next30Days.setDate(next30Days.getDate() + 30);
@@ -321,6 +322,8 @@ export const MetricsPage = () => {
 
             allUsersSnap.forEach(uDoc => {
                 const u = uDoc.data(); if (u.role === 'admin') return;
+                if (u.source === 'pwa') pwaCountUsers++;
+                else localCountUsers++;
                 const uPoints = Number(u.points || 0); totalSystemPoints += uPoints;
                 
                 // Helper robusto para parsear cualquier formato de fecha en Firestore o JSON
@@ -443,13 +446,8 @@ export const MetricsPage = () => {
 
             let pwaCountFinal = 0, localCountFinal = 0;
             if (isTotal) {
-                // Para el total, traemos todos los clientes (no-admin) para categorizarlos correctamente
-                const allUsersForTotal = await getDocs(query(collection(db, 'users'), where('role', '!=', 'admin')));
-                allUsersForTotal.forEach(d => {
-                    const u = d.data();
-                    if (u.source === 'pwa') pwaCountFinal++;
-                    else localCountFinal++; // 'local' o undefined/null cuentan como local
-                });
+                pwaCountFinal = pwaCountUsers;
+                localCountFinal = localCountUsers;
             } else {
                 // Filtro por fecha para nuevos clientes en el periodo
                 try {

@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { collection, query, where, onSnapshot, doc, setDoc, updateDoc } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, getDocs, doc, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '../../../lib/firebase';
 import { TimeService } from '../../../services/timeService';
 import { ChevronDown, Sparkles, Bell, EyeOff, X } from 'lucide-react';
@@ -97,101 +97,115 @@ export const GlobalAlerts = () => {
             });
             unsubs.push(unsubProcessed);
 
-            const unsubUsers = onSnapshot(query(collection(db, 'users')), (snap) => {
-                const births: any[] = [];
-                const exps: any[] = [];
-                const pets: any[] = [];
-                const activeIds = new Set<string>();
+            // Consultas acotadas (en lugar de escuchar toda la colección `users` en tiempo real)
+            const fetchScopedUserAlerts = async () => {
+                try {
+                    const activeIds = new Set<string>();
+                    const births: any[] = [];
+                    const exps: any[] = [];
+                    const pets: any[] = [];
 
-                snap.forEach(d => {
-                    const data = d.data();
-                    activeIds.add(d.id);
-                    if (data.role === 'admin') return;
-                    
-                    const userIdentifier = data.socioNumber || data.phone || data.telefono || data.dni || d.id;
-                    const bId = `birthday-${userIdentifier}-${curY}`;
-                    const eId = `expiration-${userIdentifier}-${data.nextExpirationDate || 'today'}`;
-                    
-                    const userBD = data.birthDate || data.fechaNacimiento;
-                    // Ignoramos alreadyGreeted (lastBirthdayGreetingYear) para el panel administrativo
-                    // para que el botón de WhatsApp manual no desaparezca solo.
-                    if (userBD && userBD.endsWith(dMD)) {
-                        births.push({ ...data, alertId: bId, id: d.id });
+                    const queriesToRun: Promise<any>[] = [
+                        getDocs(query(collection(db, 'users'), where('birthDate', '!=', ''))),
+                        getDocs(query(collection(db, 'users'), where('nextExpirationDate', '>=', todayStr), where('nextExpirationDate', '<=', winEndStr)))
+                    ];
+                    if (config?.enablePetModule === true) {
+                        queriesToRun.push(getDocs(query(collection(db, 'users'), where('pets', '!=', null))));
                     }
-                    
-                    if (data.nextExpirationDate && data.nextExpirationDate >= todayStr && data.nextExpirationDate <= winEndStr) {
-                        // Ignoramos alreadyNotified (lastExpirationWarningDate) para el panel administrativo
+
+                    const snaps = await Promise.all(queriesToRun);
+                    const bSnap = snaps[0];
+                    const eSnap = snaps[1];
+                    const pSnap = snaps[2] || null;
+
+                    bSnap.forEach((d: any) => {
+                        const data = d.data();
+                        activeIds.add(d.id);
+                        if (data.role === 'admin') return;
+                        const userIdentifier = data.socioNumber || data.phone || data.telefono || data.dni || d.id;
+                        const bId = `birthday-${userIdentifier}-${curY}`;
+                        const userBD = data.birthDate || data.fechaNacimiento;
+                        if (userBD && userBD.endsWith(dMD)) {
+                            births.push({ ...data, alertId: bId, id: d.id });
+                        }
+                    });
+
+                    eSnap.forEach((d: any) => {
+                        const data = d.data();
+                        activeIds.add(d.id);
+                        if (data.role === 'admin') return;
+                        const userIdentifier = data.socioNumber || data.phone || data.telefono || data.dni || d.id;
+                        const eId = `expiration-${userIdentifier}-${data.nextExpirationDate || 'today'}`;
                         if ((data.points || 0) > 0) {
                             exps.push({ ...data, alertId: eId, id: d.id });
                         }
-                    }
-                    
-                    if (config?.enablePetModule && data.pets) {
-                        data.pets.forEach((p: any) => {
-                            const pId = `pet-${userIdentifier}-${p.name}-${p.nextFoodAlertDate || 'today'}`;
-                            const lastPurchase = p.lastPurchaseDate?.toDate ? p.lastPurchaseDate.toDate() : (p.lastPurchaseDate ? new Date(p.lastPurchaseDate + 'T12:00:00') : null);
-                            if (lastPurchase) {
-                                const cycleDays = Number(p.foodCycleDays || p.frequencyDays || 30);
-                                // Fallbacks in case config is not fully loaded here
-                                const warningDays = Number(config?.messaging?.petFoodWarningDays || config?.petFoodAlertLeadDays || 3);
-                                
-                                const exhaustionDate = new Date(lastPurchase);
-                                exhaustionDate.setDate(lastPurchase.getDate() + cycleDays);
-                                
-                                const alertDate = new Date(exhaustionDate);
-                                alertDate.setDate(exhaustionDate.getDate() - warningDays);
-                                
-                                const todayDate = new Date(todayStr + 'T12:00:00');
-                                const isAlertWindow = (todayDate >= alertDate && todayDate <= exhaustionDate);
-                                
-                                const lastWa = p.lastWhatsAppDate ? new Date(p.lastWhatsAppDate + 'T12:00:00') : null;
-                                const waSent = lastWa && lastWa >= lastPurchase;
+                    });
 
-                                if (p.enableFoodAlerts !== false && isAlertWindow && !waSent) {
-                                    pets.push({ ...data, petName: p.name, foodBrand: p.foodBrand || p.brand || '', alertId: pId, id: d.id, alertType: 'food' });
-                                }
-                                
-                                // Lógica para Piedras Sanitarias (solo gatos)
-                                if ((p.type || '').toLowerCase().trim() === 'gato') {
-                                    const lastLitterPurchase = p.lastLitterPurchaseDate?.toDate ? p.lastLitterPurchaseDate.toDate() : (p.lastLitterPurchaseDate ? new Date(p.lastLitterPurchaseDate + 'T12:00:00') : null);
-                                    if (lastLitterPurchase) {
-                                        const litterCycleDays = Number(p.litterFrequencyDays || 15);
-                                        const warningDays = Number(config?.petLitterAlertLeadDays ?? config?.messaging?.petFoodWarningDays ?? config?.petFoodAlertLeadDays ?? 3);
-                                        
-                                        const litterExhaustionDate = new Date(lastLitterPurchase);
-                                        litterExhaustionDate.setDate(lastLitterPurchase.getDate() + litterCycleDays);
-                                        
-                                        const litterAlertDate = new Date(litterExhaustionDate);
-                                        litterAlertDate.setDate(litterExhaustionDate.getDate() - warningDays);
-                                        
-                                        const todayDate = new Date(todayStr + 'T12:00:00');
-                                        const isLitterAlertWindow = (todayDate >= litterAlertDate && todayDate <= litterExhaustionDate);
-                                        
-                                        const lastLitterWa = p.lastLitterWhatsAppDate ? new Date(p.lastLitterWhatsAppDate + 'T12:00:00') : null;
-                                        const litterWaSent = lastLitterWa && lastLitterWa >= lastLitterPurchase;
-                                        
-                                        if (p.enableLitterAlerts !== false && isLitterAlertWindow && !litterWaSent) {
-                                            const pLitterId = `pet-litter-${userIdentifier}-${p.name}-${p.nextLitterAlertDate || 'today'}`;
-                                            pets.push({ ...data, petName: p.name, foodBrand: 'Piedras Sanitarias', alertId: pLitterId, id: d.id, alertType: 'litter' });
+                    if (pSnap && config?.enablePetModule === true) {
+                        pSnap.forEach((d: any) => {
+                            const data = d.data();
+                            activeIds.add(d.id);
+                            if (data.role === 'admin' || !Array.isArray(data.pets)) return;
+                            const userIdentifier = data.socioNumber || data.phone || data.telefono || data.dni || d.id;
+                            data.pets.forEach((p: any) => {
+                                const pId = `pet-${userIdentifier}-${p.name}-${p.nextFoodAlertDate || 'today'}`;
+                                const lastPurchase = p.lastPurchaseDate?.toDate ? p.lastPurchaseDate.toDate() : (p.lastPurchaseDate ? new Date(p.lastPurchaseDate + 'T12:00:00') : null);
+                                if (lastPurchase) {
+                                    const cycleDays = Number(p.foodCycleDays || p.frequencyDays || 30);
+                                    const warningDays = Number(config?.messaging?.petFoodWarningDays || config?.petFoodAlertLeadDays || 3);
+
+                                    const exhaustionDate = new Date(lastPurchase);
+                                    exhaustionDate.setDate(lastPurchase.getDate() + cycleDays);
+
+                                    const alertDate = new Date(exhaustionDate);
+                                    alertDate.setDate(exhaustionDate.getDate() - warningDays);
+
+                                    const todayDate = new Date(todayStr + 'T12:00:00');
+                                    const isAlertWindow = (todayDate >= alertDate && todayDate <= exhaustionDate);
+
+                                    const lastWa = p.lastWhatsAppDate ? new Date(p.lastWhatsAppDate + 'T12:00:00') : null;
+                                    const waSent = lastWa && lastWa >= lastPurchase;
+
+                                    if (p.enableFoodAlerts !== false && isAlertWindow && !waSent) {
+                                        pets.push({ ...data, petName: p.name, foodBrand: p.foodBrand || p.brand || '', alertId: pId, id: d.id, alertType: 'food' });
+                                    }
+
+                                    if ((p.type || '').toLowerCase().trim() === 'gato') {
+                                        const lastLitterPurchase = p.lastLitterPurchaseDate?.toDate ? p.lastLitterPurchaseDate.toDate() : (p.lastLitterPurchaseDate ? new Date(p.lastLitterPurchaseDate + 'T12:00:00') : null);
+                                        if (lastLitterPurchase) {
+                                            const litterCycleDays = Number(p.litterFrequencyDays || 15);
+                                            const litterWarnDays = Number(config?.petLitterAlertLeadDays ?? config?.messaging?.petFoodWarningDays ?? config?.petFoodAlertLeadDays ?? 3);
+
+                                            const litterExhaustionDate = new Date(lastLitterPurchase);
+                                            litterExhaustionDate.setDate(lastLitterPurchase.getDate() + litterCycleDays);
+
+                                            const litterAlertDate = new Date(litterExhaustionDate);
+                                            litterAlertDate.setDate(litterExhaustionDate.getDate() - litterWarnDays);
+
+                                            const isLitterAlertWindow = (todayDate >= litterAlertDate && todayDate <= litterExhaustionDate);
+                                            const lastLitterWa = p.lastLitterWhatsAppDate ? new Date(p.lastLitterWhatsAppDate + 'T12:00:00') : null;
+                                            const litterWaSent = lastLitterWa && lastLitterWa >= lastLitterPurchase;
+
+                                            if (p.enableLitterAlerts !== false && isLitterAlertWindow && !litterWaSent) {
+                                                const pLitterId = `pet-litter-${userIdentifier}-${p.name}-${p.nextLitterAlertDate || 'today'}`;
+                                                pets.push({ ...data, petName: p.name, foodBrand: 'Piedras Sanitarias', alertId: pLitterId, id: d.id, alertType: 'litter' });
+                                            }
                                         }
                                     }
                                 }
-                            }
+                            });
                         });
                     }
-                });
-                setBirthdaysOfToday(births);
-                setExpiringUsers(exps);
-                setPetAlerts(pets);
 
-                // Actualizar alertas de auditoría con estado de huérfano
-                setRedemptions(prev => prev.map(r => ({ ...r, isOrphan: !activeIds.has(r.userId) })));
-                setPointsAssignments(prev => prev.map(p => ({ ...p, isOrphan: !activeIds.has(p.userId) })));
-                
-                // Guardar IDs para futuros procesos en este mismo ciclo
-                (window as any)._activeUserIds = activeIds;
-            });
-            unsubs.push(unsubUsers);
+                    setBirthdaysOfToday(births);
+                    setExpiringUsers(exps);
+                    setPetAlerts(pets);
+                    (window as any)._activeUserIds = activeIds;
+                } catch (err) {
+                    console.warn('[GlobalAlerts] Error cargando alertas acotadas:', err);
+                }
+            };
+            fetchScopedUserAlerts();
 
             const startOfSimToday = new Date(effectiveDate);
             startOfSimToday.setHours(0, 0, 0, 0);
@@ -223,8 +237,8 @@ export const GlobalAlerts = () => {
                             detailDateStr = `${y}-${m}-${d}`;
                         }
 
-                        const isOrphan = dtl.userId ? !activeIds.has(dtl.userId) : false;
-                        if (detailDateStr === todayStr && !isOrphan) {
+                        const isOrphan = false;
+                        if (detailDateStr === todayStr) {
                             const alertId = `redemption-${dtl.socioNumber || dtl.phone || dtl.userId || d.id}-${dtl.redemptionCode || 'N/A'}`;
                             reds.push({ 
                                 ...dtl, 
@@ -263,8 +277,8 @@ export const GlobalAlerts = () => {
                             detailDateStr = `${y}-${m}-${d}`;
                         }
 
-                        const isOrphan = dtl.userId ? !activeIds.has(dtl.userId) : false;
-                        if (detailDateStr === todayStr && !isOrphan) {
+                        const isOrphan = false;
+                        if (detailDateStr === todayStr) {
                             const alertId = `points-${dtl.socioNumber || dtl.phone || dtl.userId || d.id}-${d.id}`;
                             pts.push({ 
                                 ...dtl, 

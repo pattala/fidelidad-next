@@ -48,6 +48,7 @@ export const SystemLogsPage = () => {
     const [isSavingConfig, setIsSavingConfig] = useState(false);
     const [config, setConfig] = useState<any>(null);
     const [lastHeartbeat, setLastHeartbeat] = useState<Date | null>(null);
+    const [lastCampaignHeartbeat, setLastCampaignHeartbeat] = useState<Date | null>(null);
 
     useEffect(() => {
         const hbRef = doc(db, 'config', 'engineCheck');
@@ -56,7 +57,13 @@ export const SystemLogsPage = () => {
                 setLastHeartbeat(snap.data().lastRunTimestamp.toDate());
             }
         });
-        return () => unsub();
+        const hbCampRef = doc(db, 'config', 'campaignCheck');
+        const unsubCamp = onSnapshot(hbCampRef, snap => {
+            if (snap.exists() && snap.data().lastRunTimestamp) {
+                setLastCampaignHeartbeat(snap.data().lastRunTimestamp.toDate());
+            }
+        });
+        return () => { unsub(); unsubCamp(); };
     }, []);
 
     const handleRunEngine = async () => {
@@ -333,7 +340,8 @@ export const SystemLogsPage = () => {
                             <div className="flex items-center gap-1.5 ml-4 px-2 py-0.5 bg-green-50 border border-green-100 rounded-md" title="Indica la última vez que QStash verificó el estado (Watchdog)">
                                 <Activity size={14} className="text-green-500 animate-pulse" />
                                 <span className="text-[11px] font-bold text-green-700">
-                                    Motor Activo (Último latido: {lastHeartbeat.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })})
+                                    QStash Vivo (Motor: {lastHeartbeat.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}
+                                    {lastCampaignHeartbeat ? ` · Campañas: ${lastCampaignHeartbeat.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}` : ''})
                                 </span>
                             </div>
                         )}

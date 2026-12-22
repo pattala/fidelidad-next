@@ -5,6 +5,8 @@
 import admin from "firebase-admin";
 import { getValidityDays } from "../utils/_expiration-utils.js";
 import { getEffectiveDate } from "../utils/timeUtils.js";
+import { applyStrictCors, extractApiKeyHeader, extractBearerToken, isValidApiSecret, resolveAuthenticatedCaller } from "../utils/authUtils.js";
+import { buildUserSearchFields } from "../utils/searchUtils.js";
 import nodemailer from 'nodemailer';
 
 const transporter = nodemailer.createTransport({
@@ -90,12 +92,14 @@ async function handleCreate(req, res, db) {
         const fsDocSnap = await col.where("email", "==", email).limit(1).get();
         let fsDocRef, createdFs = false;
 
+        const searchFields = buildUserSearchFields({ name: nombre || "", numeroSocio, dni });
         const fsPayload = {
-            email, dni, nombre: nombre || "", telefono: telefono || "",
+            email, dni, nombre: nombre || "", name: nombre || "", telefono: telefono || "", phone: telefono || "",
             numeroSocio: numeroSocio ? Number(numeroSocio) : null,
             socioNumber: numeroSocio ? Number(numeroSocio) : null,
             birthDate: finalBirthDate, // Canonical name
             fechaNacimiento: finalBirthDate, // Alias for legacy or specific modules
+            ...searchFields,
             authUID, role: "client", estado: "activo",
             source: source || 'local',
             isTestUser: isTestUser || false,
@@ -186,17 +190,7 @@ async function handleDelete(req, res, db) {
             tSnap2.forEach(d => tBatch.delete(d.ref));
             if (tSnap1.size > 0 || tSnap2.size > 0) await tBatch.commit();
             
-            // 2. Borrar subcolecciones de forma recursiva y dinámica
-            const commonSubs = ['visit_history', 'points_history', 'inbox', 'notifications', 'fcmTokens'];
-            for (const subName of commonSubs) {
-                const subSnap = await userRef.collection(subName).get();
-                if (!subSnap.empty) {
-                    const batch = db.batch();
-                    subSnap.docs.forEach(d => batch.delete(d.ref));
-                    await batch.commit();
-                }
-            }
-
+            // 2. Borrar subcolecciones dinámicamente en una sola pasada
             const subcollections = await userRef.listCollections();
             for (const sub of subcollections) {
                 const subSnap = await sub.get();
@@ -327,7 +321,7 @@ async function handleAssignSocio(req, res, db) {
                     date: admin.firestore.Timestamp.fromDate(now),
                     createdAt: admin.firestore.FieldValue.serverTimestamp(),
                     expiresAt: admin.firestore.Timestamp.fromDate(expirationDate),
-                    remainingPoints: wPoints, balanceAfter: clientData.points || totalBonus
+                    remainingPoints: wPoints, balanceAfter: Number(clientData.points ?? clientData.puntos ?? 0) + totalBonus
                 });
             }
 
@@ -339,7 +333,7 @@ async function handleAssignSocio(req, res, db) {
                     date: admin.firestore.Timestamp.fromDate(now),
                     createdAt: admin.firestore.FieldValue.serverTimestamp(),
                     expiresAt: admin.firestore.Timestamp.fromDate(expirationDate),
-                    remainingPoints: aPoints, balanceAfter: clientData.points || totalBonus
+                    remainingPoints: aPoints, balanceAfter: Number(clientData.points ?? clientData.puntos ?? 0) + totalBonus
                 });
             }
 
@@ -498,18 +492,36 @@ async function handleInviteAdmin(req, res, db) {
 }
 
 export default async function handler(req, res) {
-    applyCors(req, res);
+    applyStrictCors(req, res, "POST, OPTIONS");
     if (req.method === "OPTIONS") return res.status(204).end();
     const action = req.query?.action || req.body?.action || 'create';
-    const db = initFirebaseAdmin().firestore();
+    const app = initFirebaseAdmin();
+    const db = app.firestore();
 
-    // Auth check
+    // Auth check: validar rol Admin/Editor real o API_SECRET_KEY (permitiendo solo auto-acciones seguras del dueño)
     const SECRET = (process.env.API_SECRET_KEY || "").trim();
-    const receivedKey = req.headers["x-api-key"] || req.headers["X-API-Key"] || req.body?.apiKey;
-    const authHeader = req.headers["authorization"];
-    let authorized = (receivedKey && receivedKey === SECRET);
-    if (!authorized && authHeader?.startsWith("Bearer ")) {
-        try { await admin.auth().verifyIdToken(authHeader.split("Bearer ")[1]); authorized = true; } catch (e) { }
+    const receivedKey = extractApiKeyHeader(req);
+    const bearer = extractBearerToken(req);
+
+    let authorized = isValidApiSecret(receivedKey, SECRET) || isValidApiSecret(bearer, SECRET);
+    if (!authorized && bearer) {
+        const caller = await resolveAuthenticatedCaller(db, app.auth(), req, { allowedRoles: ["admin", "editor"] });
+        if (caller.isAdminOrEditor) {
+            if (action === 'invite-admin') {
+                authorized = caller.isAdmin;
+            } else {
+                authorized = true;
+            }
+        } else if (caller.ok && caller.uid) {
+            if (action === 'assign-socio' && String(req.body?.docId || '') === caller.uid) {
+                authorized = true;
+            } else if (action === 'delete' && req.body?.docId) {
+                const selfSnap = await db.collection('users').doc(caller.uid).get();
+                if (selfSnap.exists && selfSnap.data()?.migratedFrom === req.body.docId) {
+                    authorized = true;
+                }
+            }
+        }
     }
     if (!authorized) return res.status(401).json({ ok: false, error: "Unauthorized" });
 

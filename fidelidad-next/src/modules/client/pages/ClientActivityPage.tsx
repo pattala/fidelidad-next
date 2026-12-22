@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { db, auth } from '../../../lib/firebase';
-import { collection, query, orderBy, getDocs, doc, getDoc, updateDoc } from 'firebase/firestore';
-import { ArrowDownLeft, ArrowUpRight, Calendar, History, Clock } from 'lucide-react';
+import { collection, query, orderBy, limit, startAfter, getDocs, doc, getDoc, updateDoc } from 'firebase/firestore';
+import { ArrowDownLeft, ArrowUpRight, Calendar, History, Clock, Loader2 } from 'lucide-react';
 import { ModernConfirmModal } from '../components/ModernConfirmModal';
 import { useOutletContext } from 'react-router-dom';
 import type { AppConfig } from '../../../types';
+
+const ACTIVITY_PAGE_SIZE = 25;
 
 export const ClientActivityPage = () => {
     const { config, setHeaderTitle, setHeaderActions } = useOutletContext<{
@@ -14,6 +16,9 @@ export const ClientActivityPage = () => {
     }>();
     const [history, setHistory] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
+    const [loadingMore, setLoadingMore] = useState(false);
+    const [hasMore, setHasMore] = useState(false);
+    const [lastDoc, setLastDoc] = useState<any>(null);
     const [userBalance, setUserBalance] = useState(0);
     const [accumulatedBalance, setAccumulatedBalance] = useState(0);
     const [itemToDelete, setItemToDelete] = useState<string | null>(null);
@@ -45,6 +50,19 @@ export const ClientActivityPage = () => {
         };
     }, [userBalance, accumulatedBalance, setHeaderTitle, setHeaderActions]);
 
+    const mapHistorySnapshot = (snapshot: any) => {
+        return snapshot.docs.map((d: any) => {
+            const docData = d.data();
+            return {
+                id: d.id,
+                ...docData,
+                date: docData.date?.toDate ? docData.date.toDate() : new Date(docData.date),
+                expiresAt: docData.expiresAt?.toDate ? docData.expiresAt.toDate() : (docData.expiresAt ? new Date(docData.expiresAt) : null),
+                hidden: docData.hidden || false
+            };
+        }).filter((h: any) => !h.hidden);
+    };
+
     useEffect(() => {
         const fetchHistory = async () => {
             const user = auth.currentUser;
@@ -59,30 +77,18 @@ export const ClientActivityPage = () => {
                     setAccumulatedBalance(data.accumulated_balance || 0);
                 }
 
-                // 2. Get History
+                // 2. Get Paginated History (últimos 25 movimientos)
                 const q = query(
                     collection(db, 'users', user.uid, 'points_history'),
-                    orderBy('date', 'desc')
+                    orderBy('date', 'desc'),
+                    limit(ACTIVITY_PAGE_SIZE)
                 );
                 const snapshot = await getDocs(q);
-                const data = snapshot.docs.map(d => {
-                    const docData = d.data();
-                    return {
-                        id: d.id,
-                        ...docData,
-                        // Handle Firestore Timestamp
-                        date: docData.date?.toDate ? docData.date.toDate() : new Date(docData.date),
-                        expiresAt: docData.expiresAt?.toDate ? docData.expiresAt.toDate() : (docData.expiresAt ? new Date(docData.expiresAt) : null),
-                        hidden: docData.hidden || false
-                    };
-                }).filter(h => !h.hidden);
+                const data = mapHistorySnapshot(snapshot);
 
-                data.sort((a, b) => {
-                    const timeA = a.date instanceof Date ? a.date.getTime() : new Date(a.date).getTime();
-                    const timeB = b.date instanceof Date ? b.date.getTime() : new Date(b.date).getTime();
-                    return timeB - timeA;
-                });
                 setHistory(data);
+                setLastDoc(snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null);
+                setHasMore(snapshot.docs.length === ACTIVITY_PAGE_SIZE);
             } catch (error) {
                 console.error("Error fetching history:", error);
             } finally {
@@ -92,6 +98,29 @@ export const ClientActivityPage = () => {
 
         fetchHistory();
     }, []);
+
+    const handleLoadMore = async () => {
+        const user = auth.currentUser;
+        if (!user || !lastDoc || loadingMore) return;
+        setLoadingMore(true);
+        try {
+            const qNext = query(
+                collection(db, 'users', user.uid, 'points_history'),
+                orderBy('date', 'desc'),
+                startAfter(lastDoc),
+                limit(ACTIVITY_PAGE_SIZE)
+            );
+            const snapshot = await getDocs(qNext);
+            const moreItems = mapHistorySnapshot(snapshot);
+            setHistory(prev => [...prev, ...moreItems]);
+            setLastDoc(snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : lastDoc);
+            setHasMore(snapshot.docs.length === ACTIVITY_PAGE_SIZE);
+        } catch (error) {
+            console.error("Error loading more history:", error);
+        } finally {
+            setLoadingMore(false);
+        }
+    };
 
     const formatDate = (dateInput: any) => {
         if (!dateInput) return '';
@@ -133,9 +162,22 @@ export const ClientActivityPage = () => {
                         <p className="text-gray-400 text-sm px-6">Tus movimientos de puntos aparecerán aquí.</p>
                     </div>
                 ) : (
-                    history.map((item) => (
-                        <SwipeableHistoryItem key={item.id} item={item} onDelete={(id) => setItemToDelete(id)} />
-                    ))
+                    <>
+                        {history.map((item) => (
+                            <SwipeableHistoryItem key={item.id} item={item} onDelete={(id) => setItemToDelete(id)} />
+                        ))}
+                        {hasMore && (
+                            <button
+                                type="button"
+                                onClick={handleLoadMore}
+                                disabled={loadingMore}
+                                className="w-full mt-2 py-3 px-4 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs uppercase tracking-wider rounded-2xl flex items-center justify-center gap-2 transition disabled:opacity-50"
+                            >
+                                {loadingMore ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                                {loadingMore ? 'Cargando...' : 'Ver movimientos anteriores'}
+                            </button>
+                        )}
+                    </>
                 )}
             </div>
 

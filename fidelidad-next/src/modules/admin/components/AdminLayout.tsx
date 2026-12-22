@@ -103,9 +103,14 @@ export const AdminLayout = () => {
                     body.simulatedDate = `${y}-${m}-${d}`;
                 }
 
+                const token = await auth.currentUser?.getIdToken().catch(() => '');
                 await fetch('/api/engine-daily?mode=daily&trigger=dashboard', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'x-api-key': SECRET },
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-api-key': SECRET,
+                        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+                    },
                     body: JSON.stringify(body)
                 });
             } catch (e) { 
@@ -193,7 +198,9 @@ export const AdminLayout = () => {
             if (contentType && contentType.includes("application/json")) {
                 const data = await res.json();
                 if (data.ok) {
-                    toast.success(`Ejecutado: ${data.birthdays?.summary?.processed || 0} cumples y ${data.expirations?.summary?.notified || 0} vencimientos.`, { id: toastId });
+                    const bCount = data.results?.birthdays ?? 0;
+                    const eCount = data.results?.expirations ?? 0;
+                    toast.success(`Ejecutado: ${bCount} cumples y ${eCount} vencimientos.`, { id: toastId });
                 } else { 
                     toast.error(`Error: ${data.error || 'Desconocido'}`, { id: toastId }); 
                     console.error("Engine Error Detail:", data);
@@ -221,7 +228,7 @@ export const AdminLayout = () => {
 
     return (
         <div className="flex h-screen bg-gray-100 relative overflow-hidden">
-            <VersionUpdater />
+            <VersionUpdater latestVersion={config?.latestVersion} />
             <GlobalAlerts />
             {/* Mobile Overlay */}
             {isMobileMenuOpen && (

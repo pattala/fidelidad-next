@@ -1,9 +1,9 @@
-import { useState, useEffect } from 'react';
-import { collection, getDocs, query, where, collectionGroup, orderBy, limit, doc, getDoc, onSnapshot, updateDoc } from 'firebase/firestore';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { collection, getDocs, query, where, collectionGroup, orderBy, limit, doc, getDoc, onSnapshot, updateDoc, Timestamp } from 'firebase/firestore';
 import { db, auth } from '../../../lib/firebase';
 import { ConfigService } from '../../../services/configService';
 import { TimeService } from '../../../services/timeService';
-import { ArrowUpRight, ArrowDownLeft, TrendingUp, Gift, User, Clock, Cake, X, ChevronDown, CheckCircle, MessageCircle, AlertTriangle } from 'lucide-react';
+import { ArrowUpRight, ArrowDownLeft, TrendingUp, Gift, User, Clock, Cake, X, ChevronDown, CheckCircle, MessageCircle, AlertTriangle, RefreshCw } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { BirthdayService } from '../../../services/birthdayService';
 import toast from 'react-hot-toast';
@@ -36,56 +36,102 @@ export const DashboardPage = () => {
     const [activityLimit, setActivityLimit] = useState(10);
     const [config, setConfig] = useState<any>(null);
     const [expiringUsers, setExpiringUsers] = useState<any[]>([]);
-    const [creditsDocs, setCreditsDocs] = useState<any[]>([]);
+    const [refreshingStats, setRefreshingStats] = useState(false);
+    const initialActivityLoadedRef = useRef(false);
     const navigate = useNavigate();
+
+    // Función auxiliar robusta para parsear fechas de Firestore/JS
+    const parseDateSafe = (val: any, fallback: Date): Date => {
+        if (!val) return fallback;
+        if (typeof val.toDate === 'function') return val.toDate();
+        if (typeof val.toMillis === 'function') return new Date(val.toMillis());
+        if (val instanceof Date) return val;
+        if (typeof val === 'string' || typeof val === 'number') {
+            const parsed = new Date(val);
+            if (!isNaN(parsed.getTime())) return parsed;
+        }
+        return fallback;
+    };
+
+    const loadDashboardSummary = useCallback(async (cfgOverride?: any) => {
+        setRefreshingStats(true);
+        try {
+            const activeCfg = cfgOverride ?? config;
+            const simNow = TimeService.now();
+            const startOfToday = new Date(simNow);
+            startOfToday.setHours(0, 0, 0, 0);
+            const startOfMonth = new Date(startOfToday.getFullYear(), startOfToday.getMonth(), 1);
+            const resetDate = parseDateSafe(activeCfg?.monthPointsResetDate, new Date(0));
+            const effectiveMonthStart = resetDate > startOfMonth ? resetDate : startOfMonth;
+
+            const toIso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+            const todayStr = toIso(startOfToday);
+
+            const [metricsRes, monthSnap] = await Promise.all([
+                fetch(`/api/assign-points?q=__metrics__&desde=2020-01-01&hasta=${encodeURIComponent(todayStr)}`, {
+                    headers: { 'x-api-key': import.meta.env.VITE_API_KEY || '' }
+                }).then(r => r.json()).catch(() => null),
+                getDocs(query(
+                    collectionGroup(db, 'points_history'),
+                    where('date', '>=', Timestamp.fromDate(startOfMonth))
+                ))
+            ]);
+
+            let dpe = 0, mpe = 0, dmg = 0;
+            monthSnap.forEach(d => {
+                const data = d.data();
+                if (data.type !== 'credit' || data.status === 'reversed') return;
+                const date = parseDateSafe(data.date, simNow);
+                const amount = Number(data.amount) || 0;
+                const money = Number(data.moneySpent) || 0;
+                if (date >= startOfToday) {
+                    dmg += money;
+                    dpe += amount;
+                }
+                if (date >= effectiveMonthStart) {
+                    mpe += amount;
+                }
+            });
+
+            if (metricsRes?.ok && metricsRes?.metrics) {
+                const m = metricsRes.metrics;
+                setStats(prev => ({
+                    ...prev,
+                    usersCount: m.clients?.total ?? prev.usersCount,
+                    totalPoints: m.liability?.circulatingPoints ?? prev.totalPoints,
+                    redeemedPoints: m.period?.redeemedPoints ?? prev.redeemedPoints,
+                    redeemedMoney: m.period?.redeemedMoney ?? prev.redeemedMoney,
+                    totalMoneyGenerated: m.period?.memberSpend ?? prev.totalMoneyGenerated,
+                    referralCount: m.period?.referralCount ?? prev.referralCount,
+                    todayMoneyGenerated: dmg,
+                    todayPointsEmitted: dpe,
+                    monthPointsEmitted: mpe
+                }));
+            } else {
+                setStats(prev => ({
+                    ...prev,
+                    todayMoneyGenerated: dmg,
+                    todayPointsEmitted: dpe,
+                    monthPointsEmitted: mpe
+                }));
+            }
+        } catch (err) {
+            console.error('[DashboardPage] Error cargando resumen:', err);
+        } finally {
+            setLoading(false);
+            setRefreshingStats(false);
+        }
+    }, [config?.monthPointsResetDate]);
 
     useEffect(() => {
         setLoading(true);
+        initialActivityLoadedRef.current = false;
 
         const unsubConfig = onSnapshot(doc(db, 'config', 'general'), (docSnap) => {
             if (docSnap.exists()) {
-                setConfig(docSnap.data());
+                const cfg = docSnap.data();
+                setConfig(cfg);
             }
-        });
-
-        const unsubUsers = onSnapshot(query(collection(db, 'users')), (snap) => {
-            let points = 0;
-            let clientCount = 0;
-            let totalAccumulatedBalance = 0;
-            let pushEnabled = 0;
-            snap.forEach(d => {
-                const data = d.data();
-                if (data.role !== 'admin' && (data.name || data.nombre || data.dni)) {
-                    clientCount++;
-                    points += Number(data.points ?? 0);
-                    totalAccumulatedBalance += Number(data.accumulated_balance || 0);
-                    if ((data.fcmTokens?.length || 0) > 0) pushEnabled++;
-                }
-            });
-            setStats(prev => ({ ...prev, usersCount: clientCount, totalPoints: points, totalAccumulatedBalance, pushEnabledCount: pushEnabled }));
-            setLoading(false);
-        });
-
-        const unsubDebits = onSnapshot(query(collectionGroup(db, 'points_history'), where('type', '==', 'debit')), (snap) => {
-            let rp = 0, rm = 0;
-            snap.forEach(d => {
-                const data = d.data();
-                const isEx = data.isExpirationAdjustment === true || (data.concept || '').toLowerCase().includes('vencimiento');
-                if (!isEx) {
-                    rp += Math.abs(data.amount || 0);
-                    rm += (data.redeemedValue || 0);
-                }
-            });
-            setStats(prev => ({ ...prev, redeemedPoints: rp, redeemedMoney: rm }));
-        });
-
-        const startOfToday = new Date(TimeService.now());
-        startOfToday.setHours(0, 0, 0, 0);
-
-        const startOfMonth = new Date(startOfToday.getFullYear(), startOfToday.getMonth(), 1);
-
-        const unsubCredits = onSnapshot(query(collectionGroup(db, 'points_history'), where('type', '==', 'credit')), (snap) => {
-            setCreditsDocs(snap.docs.map(d => d.data()));
         });
 
         const unsubPrizes = onSnapshot(query(collection(db, 'prizes'), where('active', '==', true)), (snap) => {
@@ -111,6 +157,7 @@ export const DashboardPage = () => {
             } catch (e) { return 'Usuario'; }
         };
 
+        // Solo los últimos N movimientos permanecen en tiempo real (cuando POS carga puntos actualiza en vivo)
         const unsubActivity = onSnapshot(query(collectionGroup(db, 'points_history'), orderBy('date', 'desc'), limit(activityLimit)), async (snap) => {
             const activities = await Promise.all(snap.docs.map(async (d) => {
                 const data = d.data();
@@ -118,54 +165,22 @@ export const DashboardPage = () => {
                 return { id: d.id, ...data, date: data.date?.toDate ? data.date.toDate() : TimeService.now(), userName };
             }));
             setRecentActivity(activities);
+
+            if (initialActivityLoadedRef.current && snap.docChanges().some(c => c.type === 'added')) {
+                loadDashboardSummary();
+            }
+            initialActivityLoadedRef.current = true;
         });
 
         return () => {
-            unsubConfig(); unsubUsers(); unsubDebits(); unsubCredits(); unsubPrizes(); unsubActivity();
+            unsubConfig(); unsubPrizes(); unsubActivity();
         };
     }, [activityLimit]);
 
-    // Función auxiliar robusta para parsear fechas de Firestore/JS
-    const parseDateSafe = (val: any, fallback: Date): Date => {
-        if (!val) return fallback;
-        if (typeof val.toDate === 'function') return val.toDate();
-        if (typeof val.toMillis === 'function') return new Date(val.toMillis());
-        if (val instanceof Date) return val;
-        if (typeof val === 'string' || typeof val === 'number') {
-            const parsed = new Date(val);
-            if (!isNaN(parsed.getTime())) return parsed;
-        }
-        return fallback;
-    };
-
     useEffect(() => {
-        let tmg = 0, dmg = 0, dpe = 0, mpe = 0, rc = 0;
-        
-        // Obtener la fecha de reinicio de forma robusta
-        const resetDate = parseDateSafe(config?.monthPointsResetDate, new Date(0));
-        
-        const startOfToday = new Date(TimeService.now());
-        startOfToday.setHours(0, 0, 0, 0);
-        const startOfMonth = new Date(startOfToday.getFullYear(), startOfToday.getMonth(), 1);
-
-        creditsDocs.forEach(data => {
-            tmg += (Number(data.moneySpent) || 0);
-            if (data.reason === 'referral_bonus') rc++;
-            
-            const date = parseDateSafe(data.date, TimeService.now());
-            const amount = Number(data.amount) || 0;
-            const money = Number(data.moneySpent) || 0;
-
-            if (date >= startOfToday) {
-                dmg += money;
-                dpe += amount;
-            }
-            if (date >= startOfMonth && date >= resetDate) {
-                mpe += amount;
-            }
-        });
-        setStats(prev => ({ ...prev, totalMoneyGenerated: tmg, todayMoneyGenerated: dmg, todayPointsEmitted: dpe, monthPointsEmitted: mpe, referralCount: rc }));
-    }, [creditsDocs, config?.monthPointsResetDate]);
+        if (!config) return;
+        loadDashboardSummary(config);
+    }, [config?.monthPointsResetDate, config?.simulatedOffsetDays]);
 
     useEffect(() => {
         if (!config || stats.usersCount === 0) return;
@@ -237,6 +252,15 @@ export const DashboardPage = () => {
                         </div>
                     )}
                 </div>
+                <button
+                    type="button"
+                    onClick={() => loadDashboardSummary()}
+                    disabled={refreshingStats}
+                    className="flex items-center gap-2 px-3 py-2 bg-white border border-gray-200 rounded-xl text-xs font-bold text-gray-600 hover:bg-gray-50 transition disabled:opacity-50"
+                >
+                    <RefreshCw size={14} className={refreshingStats ? 'animate-spin' : ''} />
+                    {refreshingStats ? 'Actualizando...' : 'Actualizar'}
+                </button>
             </div>
 
             {/* WIDGET DE PRESUPUESTO MENSUAL */}

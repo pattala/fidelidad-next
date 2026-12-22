@@ -1,4 +1,5 @@
 import admin from "firebase-admin";
+import { applyStrictCors, extractApiKeyHeader, extractBearerToken, isValidApiSecret, resolveAuthenticatedCaller } from "../utils/authUtils.js";
 
 function initFirebaseAdmin() {
     if (!admin.apps.length) {
@@ -18,19 +19,26 @@ function initFirebaseAdmin() {
 }
 
 export default async function handler(req, res) {
+    applyStrictCors(req, res, "POST, OPTIONS");
     if (req.method === 'OPTIONS') return res.status(200).end();
     if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-    const authHeader = req.headers["x-api-key"] || req.headers["authorization"] || req.headers["X-API-Key"];
+    const adminApp = initFirebaseAdmin();
+    const db = adminApp.firestore();
     const SECRET = (process.env.API_SECRET_KEY || "").trim();
+    const apiKey = extractApiKeyHeader(req);
+    const bearer = extractBearerToken(req);
 
-    if (!authHeader || !SECRET || !authHeader.includes(SECRET)) {
+    let authorized = isValidApiSecret(apiKey, SECRET) || isValidApiSecret(bearer, SECRET);
+    if (!authorized && bearer) {
+        const caller = await resolveAuthenticatedCaller(db, adminApp.auth(), req, { allowedRoles: ["admin", "editor"] });
+        authorized = caller.isAdminOrEditor;
+    }
+    if (!authorized) {
         return res.status(401).json({ ok: false, error: "Unauthorized" });
     }
 
     try {
-        const adminApp = initFirebaseAdmin();
-        const db = adminApp.firestore();
 
         const { alertId } = req.body; // Puede ser 'mb_123' o 'MBX-123'
         if (!alertId) {

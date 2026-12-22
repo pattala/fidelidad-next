@@ -7,6 +7,8 @@ import admin from "firebase-admin";
 import { updateNextExpirationDate, getValidityDays } from "../utils/_expiration-utils.js";
 import { getEffectiveDate, getTrueEffectiveDate, isInsideTimeWindow, computeOffsetDaysFromDate } from "../utils/timeUtils.js";
 import { extractPosSkus } from "../utils/skuUtils.js";
+import { applyStrictCors, extractApiKeyHeader, extractBearerToken, isValidApiSecret, resolveAuthenticatedCaller } from "../utils/authUtils.js";
+import { normalizeSearchText, buildUserSearchFields, parseSearchQueryMode } from "../utils/searchUtils.js";
 
 // ---------- Firebase Admin ----------
 function initFirebaseAdmin() {
@@ -29,15 +31,9 @@ function getAuth() {
     return admin.auth();
 }
 
-export function normalizeSearchText(str) {
-    return String(str || '')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase()
-        .trim();
-}
+export { normalizeSearchText };
 
-function mapClientSearchResult(id, data) {
+function mapClientSearchResult(id, data, includePets = true) {
     return {
         id,
         name: data.name || data.nombre || '',
@@ -48,7 +44,7 @@ function mapClientSearchResult(id, data) {
         accumulated_balance: data.accumulated_balance ?? 0,
         birthDate: data.birthDate || data.fechaNacimiento || '',
         isTestUser: data.isTestUser === true,
-        pets: data.pets || []  // Incluir mascotas para la extensión y POS
+        pets: includePets ? (data.pets || []) : []
     };
 }
 
@@ -301,6 +297,7 @@ export async function buildClubFinancialMetrics(db, queryParams = {}) {
     let redeemedMoney = 0;
     let redeemedCost = 0;
     let memberSpend = 0;
+    let referralCount = 0;
     let historyQueryOk = true;
 
     try {
@@ -320,6 +317,7 @@ export async function buildClubFinancialMetrics(db, queryParams = {}) {
                 if (d.status === 'reversed') return;
                 emittedPoints += absPts;
                 emittedOps++;
+                if (d.reason === 'referral_bonus') referralCount++;
                 memberSpend += Math.max(0, Number(d.moneySpent || 0));
                 return;
             }
@@ -392,6 +390,7 @@ export async function buildClubFinancialMetrics(db, queryParams = {}) {
             redeemedMoney: Math.round(redeemedMoney),
             redeemedCost: Math.round(redeemedCost),
             memberSpend: Math.round(memberSpend),
+            referralCount,
             redemptionRatePct,
             breakageRatePct,
             breakageSavingsCost
@@ -401,16 +400,18 @@ export async function buildClubFinancialMetrics(db, queryParams = {}) {
 
 // ---------- Handler ----------
 export default async function handler(req, res) {
+    applyStrictCors(req, res, "GET, POST, OPTIONS");
     if (req.method === "OPTIONS") return res.status(204).end();
 
-    // MODO BÚSQUEDA (Para la Extensión y POS)
+    // MODO BÚSQUEDA (Para POS y Dashboard)
     if (req.method === "GET") {
         try {
             const db = getDb();
             const { q } = req.query;
-            const apiKey = req.headers["x-api-key"];
+            const apiKey = extractApiKeyHeader(req);
+            const expectedSecret = (process.env.API_SECRET_KEY || "").trim();
 
-            if (!apiKey || !process.env.API_SECRET_KEY || apiKey !== process.env.API_SECRET_KEY) {
+            if (!isValidApiSecret(apiKey, expectedSecret)) {
                 return res.status(401).json({ ok: false, error: "Unauthorized" });
             }
 
@@ -420,80 +421,128 @@ export default async function handler(req, res) {
                 return res.status(200).json({ ok: true, metrics });
             }
             const isPrefetchConfig = qTrim === '__cfg__';
-            if (!isPrefetchConfig && qTrim.length < 3) return res.status(200).json({ ok: true, clients: [] });
+            const searchOnly = req.query?.searchOnly === '1' || req.query?.searchOnly === 'true';
+            const includePetsParam = req.query?.includePets === '1';
 
             const results = new Map();
             const activePrizes = [];
 
             if (!isPrefetchConfig) {
-                const searchPromises = [];
+                const parsed = parseSearchQueryMode(qTrim);
+                if (!parsed.valid) {
+                    if (searchOnly) {
+                        return res.status(200).json({ ok: true, clients: [], queryTooShort: true, reason: parsed.reason || null });
+                    }
+                    // Si es llamada inicial con query corta sin searchOnly, devolvemos solo config sin escanear users
+                } else {
+                    const addSnapResults = (snaps) => {
+                        snaps.forEach(snap => {
+                            snap.docs.forEach(d => {
+                                const data = d.data();
+                                if (data.role === 'admin') return;
+                                if (!results.has(d.id)) {
+                                    results.set(d.id, mapClientSearchResult(d.id, data, !searchOnly || includePetsParam));
+                                }
+                            });
+                        });
+                    };
 
-                // Determinar si la búsqueda es puramente numérica
-                const isNumeric = /^\d+$/.test(qTrim);
-                const qNum = isNumeric ? Number(qTrim) : null;
+                    if (parsed.mode === 'socio') {
+                        // Búsqueda exacta de socio por `*numero` (o `#numero`) sin escanear DNI/nombre
+                        const primarySnaps = await Promise.all([
+                            db.collection('users').where('socioNumber', '==', parsed.numVal).limit(5).get(),
+                            db.collection('users').where('socioNumber', '==', parsed.numStr).limit(5).get()
+                        ]);
+                        addSnapResults(primarySnaps);
 
-                // 1. Búsquedas por Socio (Paralelo)
-                searchPromises.push(db.collection('users').where('socioNumber', '>=', qTrim).where('socioNumber', '<=', qTrim + '\uf8ff').limit(5).get());
-                searchPromises.push(db.collection('users').where('numeroSocio', '>=', qTrim).where('numeroSocio', '<=', qTrim + '\uf8ff').limit(5).get());
-                searchPromises.push(db.collection('users').where('socio_number', '>=', qTrim).where('socio_number', '<=', qTrim + '\uf8ff').limit(5).get());
-
-                // 2. Búsqueda por coincidencia exacta de NÚMERO (Importante para tipos numéricos)
-                if (isNumeric) {
-                    searchPromises.push(db.collection('users').where('socioNumber', '==', qNum).limit(5).get());
-                    searchPromises.push(db.collection('users').where('numeroSocio', '==', qNum).limit(5).get());
-                    searchPromises.push(db.collection('users').where('socio_number', '==', qNum).limit(5).get());
-                }
-
-                // 3. Búsqueda por DNI (prefijo)
-                searchPromises.push(db.collection('users').where('dni', '>=', qTrim).where('dni', '<=', qTrim + '\uf8ff').limit(5).get());
-
-                // 4. Búsqueda por Nombre / nombre (raw, capitalizado, Title Case y MAYÚSCULAS)
-                const nameVariants = new Set([
-                    qTrim,
-                    qTrim.charAt(0).toUpperCase() + qTrim.slice(1).toLowerCase(),
-                    qTrim.replace(/\b\w/g, (c) => c.toUpperCase()),
-                    qTrim.toUpperCase()
-                ]);
-                nameVariants.forEach((variant) => {
-                    searchPromises.push(db.collection('users').where('name', '>=', variant).where('name', '<=', variant + '\uf8ff').limit(5).get());
-                    searchPromises.push(db.collection('users').where('nombre', '>=', variant).where('nombre', '<=', variant + '\uf8ff').limit(5).get());
-                });
-
-                // Ejecutar búsquedas indexadas en PARALELO
-                const statusSnaps = await Promise.all(searchPromises);
-
-                statusSnaps.forEach(snap => {
-                    snap.docs.forEach(d => {
-                        const data = d.data();
-                        if (data.role === 'admin') return;
-                        if (!results.has(d.id)) {
-                            results.set(d.id, mapClientSearchResult(d.id, data));
+                        if (results.size === 0) {
+                            const legacySnaps = await Promise.all([
+                                db.collection('users').where('numeroSocio', '==', parsed.numVal).limit(5).get(),
+                                db.collection('users').where('numeroSocio', '==', parsed.numStr).limit(5).get(),
+                                db.collection('users').where('socio_number', '==', parsed.numVal).limit(5).get(),
+                                db.collection('users').where('socio_number', '==', parsed.numStr).limit(5).get()
+                            ]);
+                            addSnapResults(legacySnaps);
                         }
-                    });
-                });
-
-                // Fallback insensible a mayúsculas, acentos y apellidos/subcadenas cuando las queries exactas no alcanzan
-                if (results.size < 10) {
-                    const fallbackSnap = await db.collection('users')
-                        .select('name', 'nombre', 'dni', 'socioNumber', 'numeroSocio', 'socio_number', 'phone', 'telefono', 'points', 'puntos', 'accumulated_balance', 'pets', 'birthDate', 'fechaNacimiento', 'role', 'isTestUser')
-                        .limit(1500)
-                        .get();
-                    const ranked = filterAndRankClients(
-                        fallbackSnap.docs.map(d => ({ id: d.id, data: d.data() })),
-                        qTrim,
-                        15
-                    );
-                    ranked.forEach((c) => {
-                        if (!results.has(c.id)) {
-                            results.set(c.id, c);
+                    } else if (parsed.mode === 'dni') {
+                        // Búsqueda exclusivamente por DNI (mínimo 4 dígitos, cero fallback de 1500)
+                        if (parsed.digits.length >= 7) {
+                            const exactSnaps = await Promise.all([
+                                db.collection('users').where('dni', '==', parsed.digits).limit(5).get(),
+                                db.collection('users').where('dniSearch', '==', parsed.digits).limit(5).get(),
+                                db.collection('users').where('dni', '==', parsed.numVal).limit(5).get()
+                            ]);
+                            addSnapResults(exactSnaps);
                         }
-                    });
+                        if (results.size === 0) {
+                            const prefixSnap = await db.collection('users')
+                                .where('dni', '>=', parsed.digits)
+                                .where('dni', '<=', parsed.digits + '\uf8ff')
+                                .limit(10)
+                                .get();
+                            addSnapResults([prefixSnap]);
+                        }
+                    } else if (parsed.mode === 'name') {
+                        // Búsqueda exclusivamente por nombre/apellido normalizado (>= 3 letras)
+                        const firstTok = (parsed.tokens[0] || parsed.norm).slice(0, 20);
+                        const capWord = qTrim.charAt(0).toUpperCase() + qTrim.slice(1).toLowerCase();
+                        const titleWord = qTrim.replace(/\b\w/g, (c) => c.toUpperCase());
+
+                        const nameSnaps = await Promise.all([
+                            db.collection('users').where('searchTokens', 'array-contains', firstTok).limit(20).get(),
+                            db.collection('users').where('searchNameLower', '>=', parsed.norm).where('searchNameLower', '<=', parsed.norm + '\uf8ff').limit(10).get(),
+                            db.collection('users').where('name', '>=', capWord).where('name', '<=', capWord + '\uf8ff').limit(10).get(),
+                            ...(titleWord !== capWord
+                                ? [db.collection('users').where('name', '>=', titleWord).where('name', '<=', titleWord + '\uf8ff').limit(10).get()]
+                                : [])
+                        ]);
+
+                        const candidates = new Map();
+                        nameSnaps.forEach(snap => {
+                            snap.docs.forEach(d => {
+                                if (!candidates.has(d.id)) candidates.set(d.id, { id: d.id, data: d.data() });
+                            });
+                        });
+
+                        const ranked = filterAndRankClients(Array.from(candidates.values()), qTrim, 15);
+                        ranked.forEach((c) => {
+                            if (!results.has(c.id)) results.set(c.id, { ...c, pets: (!searchOnly || includePetsParam) ? c.pets : [] });
+                        });
+
+                        // Solo si ningún documento moderno matcheó (results.size === 0), fallback acotado legacy
+                        if (results.size === 0) {
+                            const legacySnap = await db.collection('users')
+                                .select('name', 'nombre', 'dni', 'socioNumber', 'numeroSocio', 'socio_number', 'phone', 'telefono', 'points', 'puntos', 'accumulated_balance', 'birthDate', 'fechaNacimiento', 'role', 'isTestUser')
+                                .limit(200)
+                                .get();
+                            const legacyRanked = filterAndRankClients(
+                                legacySnap.docs.map(d => ({ id: d.id, data: d.data() })),
+                                qTrim,
+                                15
+                            );
+                            legacyRanked.forEach((c) => {
+                                if (!results.has(c.id)) results.set(c.id, { ...c, pets: [] });
+                            });
+                        }
+                    }
                 }
+            }
+
+            if (searchOnly && !isPrefetchConfig) {
+                return res.status(200).json({
+                    ok: true,
+                    searchOnly: true,
+                    clients: Array.from(results.values())
+                });
             }
 
             // 4. Obtener ratio de conversión oficial (config/general)
             const configSnap = await db.collection('config').doc('general').get();
             const configData = configSnap.exists ? configSnap.data() : {};
+            const allowPets = configData.enablePetModule === true;
+            if (!allowPets) {
+                results.forEach((c, id) => { results.set(id, { ...c, pets: [] }); });
+            }
 
             const pointsMoneyBase = Number(configData.pointsMoneyBase) || 100;
             const pointsPerPeso = Number(configData.pointsPerPeso) || 1;
@@ -635,20 +684,20 @@ export default async function handler(req, res) {
         let isAdmin = false;
         let requestUid = null;
 
-        const apiKey = req.headers["x-api-key"];
-        const authHeader = req.headers["authorization"];
-        const executorRole = req.headers["x-executor-role"] || 'admin'; // Default to admin for safety
+        const apiKey = extractApiKeyHeader(req);
+        const bearer = extractBearerToken(req);
+        const executorRole = req.headers?.["x-executor-role"] || 'admin';
+        const expectedSecret = (process.env.API_SECRET_KEY || "").trim();
 
-        if (apiKey && process.env.API_SECRET_KEY && apiKey === process.env.API_SECRET_KEY) {
-            isAdmin = true; // Modo Admin (Panel o Extensión)
-        } else if (authHeader && authHeader.startsWith("Bearer ")) {
-            const token = authHeader.split("Bearer ")[1];
-            try {
-                const decoded = await getAuth().verifyIdToken(token);
-                requestUid = decoded.uid;
-            } catch (e) {
+        if (isValidApiSecret(apiKey, expectedSecret) || isValidApiSecret(bearer, expectedSecret)) {
+            isAdmin = true;
+        } else if (bearer) {
+            const caller = await resolveAuthenticatedCaller(db, getAuth(), req, { allowedRoles: ["admin", "editor"] });
+            if (!caller.ok) {
                 return res.status(401).json({ ok: false, error: "Invalid Token" });
             }
+            if (caller.isAdminOrEditor) isAdmin = true;
+            requestUid = caller.uid;
         } else {
             return res.status(401).json({ ok: false, error: "Unauthorized" });
         }
@@ -918,6 +967,9 @@ export default async function handler(req, res) {
 
             const historyRef = idempRef || clientRef.collection('points_history').doc();
             const moneySpent = req.body?.moneySpent || (reason === 'external_integration' && finalAmount ? Number(finalAmount) : 0);
+            const lazySearchBackfill = (!Array.isArray(cData.searchTokens) || !cData.searchNameLower)
+                ? buildUserSearchFields(cData)
+                : {};
 
             // --- ACTUALIZACIÓN DEL CLIENTE (INVITADO) ---
             if (points > 0) {
@@ -926,6 +978,7 @@ export default async function handler(req, res) {
                 const finalConcept = (concept || (reason === 'welcome_signup' ? 'Puntos de Bienvenida' : (reason === 'profile_address' ? 'Premio por completar dirección' : 'Compra en local'))) + (req.body?.calculatedPromoDetails || "");
 
                 const clientUpdate = {
+                    ...lazySearchBackfill,
                     points: admin.firestore.FieldValue.increment(points),
                     puntos: admin.firestore.FieldValue.increment(points),
                     accumulated_balance: newAccumulatedBalance,
@@ -1376,10 +1429,9 @@ export default async function handler(req, res) {
 
             // Executor for Audit Logs
             let executor = 'admin';
-            if (authHeader && authHeader.startsWith("Bearer ")) {
-                const token = authHeader.split("Bearer ")[1];
+            if (bearer) {
                 try {
-                    const decoded = await getAuth().verifyIdToken(token);
+                    const decoded = await getAuth().verifyIdToken(bearer);
                     executor = decoded.email || decoded.uid || 'admin';
                 } catch (e) {
                     console.error("Executor extraction error:", e.message);
@@ -1701,9 +1753,9 @@ export async function reversePointsHandler(req, res, deps = {}) {
     if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method Not Allowed" });
 
     try {
-        const apiKey = req.headers?.["x-api-key"];
+        const apiKey = extractApiKeyHeader(req);
         const expectedKey = deps.apiSecretKey !== undefined ? deps.apiSecretKey : process.env.API_SECRET_KEY;
-        if (!apiKey || !expectedKey || apiKey !== expectedKey) {
+        if (!isValidApiSecret(apiKey, expectedKey)) {
             return res.status(401).json({ ok: false, error: "Unauthorized" });
         }
 
@@ -1989,9 +2041,9 @@ export async function syncSimulatorHandler(req, res, deps = {}) {
         return res.status(405).json({ ok: false, error: "Method Not Allowed" });
     }
     try {
-        const apiKey = req.headers?.["x-api-key"];
+        const apiKey = extractApiKeyHeader(req);
         const expectedKey = deps.apiSecretKey !== undefined ? deps.apiSecretKey : process.env.API_SECRET_KEY;
-        if (!apiKey || !expectedKey || apiKey !== expectedKey) {
+        if (!isValidApiSecret(apiKey, expectedKey)) {
             return res.status(401).json({ ok: false, error: "Unauthorized" });
         }
 

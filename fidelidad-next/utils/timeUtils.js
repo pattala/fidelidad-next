@@ -135,24 +135,28 @@ export async function getEffectiveDateStr(db, simulatedDateParam = null) {
 /**
  * Valida si la hora de una fecha cae dentro de la ventana operativa,
  * soportando configuraciones en formato numérico (ej. 9) o string (ej. "09:30").
+ * Default unificado cuando falta configuración: 09:00 a 22:00.
  */
 export function isInsideTimeWindow(startConfig, endConfig, currentDate) {
-    let startH = 6, startM = 0;
-    if (typeof startConfig === 'string' && startConfig.includes(':')) {
-        const parts = startConfig.split(':');
+    const rawStart = startConfig ?? "09:00";
+    const rawEnd = endConfig ?? "22:00";
+
+    let startH = 9, startM = 0;
+    if (typeof rawStart === 'string' && rawStart.includes(':')) {
+        const parts = rawStart.split(':');
         startH = Number(parts[0]);
         startM = Number(parts[1]);
-    } else if (startConfig !== undefined) {
-        startH = Number(startConfig);
+    } else if (rawStart !== undefined) {
+        startH = Number(rawStart);
     }
 
-    let endH = 6, endM = 0;
-    if (typeof endConfig === 'string' && endConfig.includes(':')) {
-        const parts = endConfig.split(':');
+    let endH = 22, endM = 0;
+    if (typeof rawEnd === 'string' && rawEnd.includes(':')) {
+        const parts = rawEnd.split(':');
         endH = Number(parts[0]);
         endM = Number(parts[1]);
-    } else if (endConfig !== undefined) {
-        endH = Number(endConfig);
+    } else if (rawEnd !== undefined) {
+        endH = Number(rawEnd);
     }
 
     // Usar Intl.DateTimeFormat para forzar el huso horario de Argentina y evitar problemas en Vercel (UTC)

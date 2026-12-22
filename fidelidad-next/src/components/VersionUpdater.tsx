@@ -9,7 +9,7 @@ import { ConfigService } from '../services/configService';
  * Componente que verifica si hay una nueva versión de la aplicación disponible
  * y gestiona el refresco automático o notificado.
  */
-export const VersionUpdater = () => {
+export const VersionUpdater = ({ latestVersion }: { latestVersion?: string }) => {
     const [remoteVersion, setRemoteVersion] = useState<string | null>(null);
 
     const {
@@ -48,29 +48,37 @@ export const VersionUpdater = () => {
         }
     };
 
-    // AGGRESSIVE CHECK: Compare local APP_VERSION with Firestore version
+    // Usar latestVersion sincronizada desde Layout (sin polling repetitivo cada 2 min)
     useEffect(() => {
-        const checkVersion = async () => {
+        if (latestVersion !== undefined) {
+            const candidate = latestVersion || APP_VERSION;
+            if (isNewer(candidate, APP_VERSION)) {
+                setRemoteVersion(candidate);
+            } else {
+                setRemoteVersion(null);
+            }
+            return;
+        }
+
+        let cancelled = false;
+        const checkOnce = async () => {
             try {
                 const config = await ConfigService.get();
+                if (cancelled) return;
                 const latest = (config as any).latestVersion || APP_VERSION;
-                
                 if (isNewer(latest, APP_VERSION)) {
-                    console.log(`[PWA] Nueva versión disponible: Local=${APP_VERSION}, Remote=${latest}`);
                     setRemoteVersion(latest);
                 } else {
-                    // Si la remota es igual o vieja, limpiar el estado de remoteVersion
-                    if (remoteVersion) setRemoteVersion(null);
+                    setRemoteVersion(null);
                 }
             } catch (err) {
                 console.error('[PWA] Error verificando versión remota:', err);
             }
         };
 
-        checkVersion();
-        const interval = setInterval(checkVersion, 2 * 60 * 1000); // Cada 2 minutos
-        return () => clearInterval(interval);
-    }, [remoteVersion]);
+        checkOnce();
+        return () => { cancelled = true; };
+    }, [latestVersion]);
 
     const handleUpdate = async (toastId: string) => {
         toast.dismiss(toastId);

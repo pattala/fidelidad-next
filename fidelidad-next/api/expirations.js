@@ -1,5 +1,6 @@
 import admin from "firebase-admin";
 import { getEffectiveDate } from "../utils/timeUtils.js";
+import { applyStrictCors, extractApiKeyHeader, extractBearerToken, isValidApiSecret, resolveAuthenticatedCaller } from "../utils/authUtils.js";
 
 function getDb() {
     if (!admin.apps.length) {
@@ -19,13 +20,21 @@ function getDb() {
 }
 
 export default async function handler(req, res) {
+    applyStrictCors(req, res, "GET, POST, OPTIONS");
     if (req.method === 'OPTIONS') return res.status(200).end();
-    const authHeader = req.headers["x-api-key"] || req.headers["authorization"];
+    const db = getDb();
     const SECRET = (process.env.API_SECRET_KEY || "").trim();
-    if (!authHeader || !authHeader.includes(SECRET)) return res.status(401).json({ ok: false, error: "Unauthorized" });
+    const apiKey = extractApiKeyHeader(req);
+    const bearer = extractBearerToken(req);
+
+    let authorized = isValidApiSecret(apiKey, SECRET) || isValidApiSecret(bearer, SECRET);
+    if (!authorized && bearer) {
+        const caller = await resolveAuthenticatedCaller(db, admin.auth(), req, { allowedRoles: ["admin", "editor"] });
+        authorized = caller.isAdminOrEditor;
+    }
+    if (!authorized) return res.status(401).json({ ok: false, error: "Unauthorized" });
 
     try {
-        const db = getDb();
         const now = await getEffectiveDate(db, req.query?.simulatedDate || req.body?.simulatedDate);
         const todayStr = now.toISOString().split('T')[0];
 

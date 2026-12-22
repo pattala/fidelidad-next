@@ -6,6 +6,7 @@ import admin from "firebase-admin";
 import nodemailer from 'nodemailer';
 import { resolveTemplate, applyBlocksAndVars } from '../utils/templates.js';
 import { buildHtmlLayout } from '../utils/emailLayout.js';
+import { applyStrictCors, extractApiKeyHeader, extractBearerToken, isValidApiSecret, resolveAuthenticatedCaller } from '../utils/authUtils.js';
 
 // ---------- Firebase Admin Init ----------
 function initFirebaseAdmin() {
@@ -82,17 +83,6 @@ async function handleRegisterToken(req, res, db) {
             batch.set(userRef, { fcmTokens: [cleanToken], fcmToken: cleanToken, lastFcmUpdate: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
         }
         await batch.commit();
-        // Audit registration
-        try {
-            await db.collection('audit_logs').add({
-                timestamp: admin.firestore.FieldValue.serverTimestamp(),
-                type: 'token_registration',
-                status: 'success',
-                summary: `Token FCM registrado para usuario: ${userId}`,
-                details: { userId, token: token.substring(0, 10) + "..." },
-                executor: 'client'
-            });
-        } catch (auditErr) { console.error("Error logging token registration:", auditErr); }
         return res.status(200).json({ ok: true, cleanedCount });
     } catch (e) {
         try {
@@ -259,23 +249,28 @@ async function resolveDestinatarios({ db, tokens, audience, clienteId, extraPara
 }
 
 export default async function handler(req, res) {
-    applyCors(req, res);
+    applyStrictCors(req, res, "POST, OPTIONS");
     if (req.method === "OPTIONS") return res.status(204).end();
     if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method not allowed" });
     const action = req.query?.action || req.body?.action || 'send';
-    const db = initFirebaseAdmin().firestore();
+    const app = initFirebaseAdmin();
+    const db = app.firestore();
 
-    // Auth Check
-    const SECRET = (process.env.API_SECRET_KEY || process.env.VITE_API_KEY || "").trim();
-    const receivedKey = req.headers["x-api-key"] || req.headers["X-API-Key"] || req.body?.apiKey;
-    const authHeader = req.headers["authorization"];
-    let authorized = (receivedKey && receivedKey === SECRET);
-    if (!authorized && authHeader?.startsWith("Bearer ")) {
-        const token = authHeader.split("Bearer ")[1];
-        if (token === SECRET) authorized = true;
-        else try { await admin.auth().verifyIdToken(token); authorized = true; } catch (e) { }
+    // Auth Check: API Key exacta o Token de Admin/Editor (o dueño en register-token)
+    const SECRET = (process.env.API_SECRET_KEY || "").trim();
+    const receivedKey = extractApiKeyHeader(req);
+    const bearer = extractBearerToken(req);
+
+    let authorized = isValidApiSecret(receivedKey, SECRET) || isValidApiSecret(bearer, SECRET);
+    if (!authorized && bearer) {
+        const caller = await resolveAuthenticatedCaller(db, app.auth(), req, { allowedRoles: ["admin", "editor"] });
+        if (caller.isAdminOrEditor) {
+            authorized = true;
+        } else if (action === 'register-token' && caller.ok && caller.uid && caller.uid === String(req.body?.userId || '').trim()) {
+            authorized = true;
+        }
     }
-    if (!authorized && action !== 'register-token') return res.status(401).json({ ok: false, error: "Unauthorized" });
+    if (!authorized) return res.status(401).json({ ok: false, error: "Unauthorized" });
 
     switch (action) {
         case 'register-token': return handleRegisterToken(req, res, db);

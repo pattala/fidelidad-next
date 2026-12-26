@@ -1,4 +1,4 @@
-import { auth } from '../lib/firebase';
+import { auth, getAuthHeaders } from '../lib/firebase';
 
 export type AuditAction =
     | 'prize_created' | 'prize_updated' | 'prize_deleted'
@@ -12,18 +12,12 @@ export const AuditService = {
     log: async (type: string, summary: string, details: any[] = []) => {
         try {
             const user = auth.currentUser;
-            const token = await user?.getIdToken();
             const executor = user?.email || user?.uid || 'admin';
 
             // Disparar en segundo plano para no bloquear al usuario
             fetch('/api/log-audit', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    // @ts-ignore
-                    'x-api-key': import.meta.env.VITE_API_KEY || '',
-                    'Authorization': `Bearer ${token}`
-                },
+                headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({
                     type,
                     status: 'success',

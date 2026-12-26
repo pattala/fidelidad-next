@@ -25,8 +25,16 @@ Thumbs.db
 # Generated Configuration
 
 # Security & Backups
+_archivo_backups/
 _REPO_BAUL_SEGURIDAD/
 backups/
 *.zip
+!fidelidad-next/public/download/*.zip
+*.bak
+scratch/
+*/scratch/
+.dev_creds.json
+.main_creds.json
+creds/
 _ANTIGUO_NO_BORRAR/
 fidelidad-ui-demo/

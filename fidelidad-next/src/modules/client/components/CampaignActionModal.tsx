@@ -16,12 +16,16 @@ export const CampaignActionModal = ({ isOpen, onClose, title, description, actio
 
     if (!isOpen) return null;
 
-    const hasUrl = !!actionUrl;
+    const rawUrl = String(actionUrl || '').trim();
+    const safeActionUrl = (/^https?:\/\//i.test(rawUrl) || (rawUrl.startsWith('/') && !rawUrl.startsWith('//')))
+        ? rawUrl
+        : '';
+    const hasUrl = !!safeActionUrl;
 
     // Detect if URL is an image
-    const isImage = actionUrl ? (
-        /\.(jpg|jpeg|png|webp|avif|gif|svg)$/i.test(actionUrl.split('?')[0]) ||
-        (actionUrl.includes('firebasestorage.googleapis.com') && actionUrl.includes('alt=media'))
+    const isImage = safeActionUrl ? (
+        /\.(jpg|jpeg|png|webp|avif|gif|svg)$/i.test(safeActionUrl.split('?')[0]) ||
+        (safeActionUrl.includes('firebasestorage.googleapis.com') && safeActionUrl.includes('alt=media'))
     ) : false;
 
     return (
@@ -38,7 +42,7 @@ export const CampaignActionModal = ({ isOpen, onClose, title, description, actio
                     <div className="flex items-center gap-2">
                         {hasUrl && (
                             <a
-                                href={actionUrl}
+                                href={safeActionUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="p-2 text-indigo-600 hover:bg-indigo-50 rounded-full transition"
@@ -62,7 +66,7 @@ export const CampaignActionModal = ({ isOpen, onClose, title, description, actio
                         <div className="flex-1 w-full relative flex items-center justify-center min-h-[40vh]">
                             {isImage ? (
                                 <img
-                                    src={actionUrl}
+                                    src={safeActionUrl}
                                     className="max-w-full h-auto object-contain block mx-auto animate-fade-in"
                                     alt={title}
                                     style={{ maxHeight: 'calc(95vh - 80px)' }}
@@ -70,7 +74,7 @@ export const CampaignActionModal = ({ isOpen, onClose, title, description, actio
                             ) : (
                                 <div className="flex-1 w-full relative h-full">
                                     <iframe
-                                        src={actionUrl}
+                                        src={safeActionUrl}
                                         className="w-full h-full min-h-[70vh] border-none bg-white"
                                         title={title}
                                         onError={() => setIframeError(true)}
@@ -83,7 +87,7 @@ export const CampaignActionModal = ({ isOpen, onClose, title, description, actio
                                             <h4 className="text-lg font-bold text-gray-800 mb-2">No se puede mostrar aquí</h4>
                                             <p className="text-gray-600 mb-6">Algunos sitios no permiten cargarse dentro de otras apps por seguridad.</p>
                                             <a
-                                                href={actionUrl}
+                                                href={safeActionUrl}
                                                 target="_blank"
                                                 rel="noopener noreferrer"
                                                 className="bg-indigo-600 text-white px-8 py-4 rounded-3xl font-black uppercase tracking-widest shadow-lg hover:bg-indigo-700 transition"

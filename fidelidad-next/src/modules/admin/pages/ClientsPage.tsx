@@ -3,7 +3,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { Users, Search, Plus, Filter, Mail, Phone, MapPin, Trash2, Edit, X, Download, Gift, ArrowRight, History, Calendar, Star, CheckCircle2, AlertCircle, Camera, User, Zap, MessageCircle, Eye, Clock, RefreshCw } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { collection, addDoc, getDocs, query, orderBy, limit, doc, deleteDoc, updateDoc, increment, runTransaction, arrayUnion, where, setDoc, collectionGroup, onSnapshot, serverTimestamp, Timestamp } from 'firebase/firestore';
-import { db, auth } from '../../../lib/firebase';
+import { db, auth, getAuthHeaders } from '../../../lib/firebase';
 import { ConfigService, DEFAULT_TEMPLATES } from '../../../services/configService';
 import { NotificationService } from '../../../services/notificationService';
 import { EmailService } from '../../../services/emailService';
@@ -438,14 +438,9 @@ export const ClientsPage = () => {
 
                 let apiSuccess = false;
                 try {
-                    const token = await auth.currentUser?.getIdToken();
                     const res = await fetch('/api/users?action=create', {
                         method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'x-api-key': import.meta.env.VITE_API_KEY || '',
-                            'Authorization': `Bearer ${token}`
-                        },
+                        headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
                         body: JSON.stringify(apiPayload)
                     });
                     if (res.ok) {
@@ -495,10 +490,7 @@ export const ClientsPage = () => {
                             
                             const resBonus = await fetch('/api/assign-points', {
                                 method: 'POST',
-                                headers: { 
-                                    'Content-Type': 'application/json',
-                                    'x-api-key': import.meta.env.VITE_API_KEY || '' 
-                                },
+                                headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
                                 body: JSON.stringify({
                                     uid: newDocId,
                                     reason: bonusReason,
@@ -603,7 +595,7 @@ export const ClientsPage = () => {
         try {
             const response = await fetch('/api/users?action=delete', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'x-api-key': import.meta.env.VITE_API_KEY || '' },
+                headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({ docId: id })
             });
             if (response.ok) {
@@ -640,15 +632,9 @@ export const ClientsPage = () => {
                 setActionLoading(false);
                 return;
             }
-            const token = await auth.currentUser?.getIdToken();
             const res = await fetch('/api/assign-points', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${token}`,
-                    'x-api-key': import.meta.env.VITE_API_KEY || '',
-                    'x-executor-role': (auth.currentUser as any)?.reloadUserInfo?.customAttributes?.includes('editor') ? 'editor' : 'admin'
-                },
+                headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({
                     uid: selectedClientForPoints.id,
                     amount: pointsData.amount,

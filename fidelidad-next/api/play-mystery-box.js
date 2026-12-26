@@ -25,6 +25,31 @@ function initFirebaseAdmin() {
     return admin;
 }
 
+const mbRateStore = new Map();
+const SAFE_CHANCE_ID_RE = /^[a-zA-Z0-9_-]{4,100}$/;
+
+function getClientIp(req) {
+    const fwd = String(req?.headers?.["x-forwarded-for"] || "").split(",")[0].trim();
+    return fwd || String(req?.headers?.["x-real-ip"] || req?.socket?.remoteAddress || "unknown");
+}
+
+function checkRateLimit(bucketKey, maxRequests = 30, windowMs = 60_000) {
+    const now = Date.now();
+    if (mbRateStore.size > 2000) {
+        for (const [k, v] of mbRateStore.entries()) {
+            if (now > v.resetAt) mbRateStore.delete(k);
+        }
+    }
+    const existing = mbRateStore.get(bucketKey);
+    if (!existing || now > existing.resetAt) {
+        mbRateStore.set(bucketKey, { count: 1, resetAt: now + windowMs });
+        return true;
+    }
+    if (existing.count >= maxRequests) return false;
+    existing.count += 1;
+    return true;
+}
+
 function toPublicChanceSummary(docId, data, nowMs = Date.now()) {
     const expMs = data?.expiresAt?.toDate ? data.expiresAt.toDate().getTime() : null;
     const isExpired = data?.status === "pending" && expMs !== null && expMs < nowMs;
@@ -85,6 +110,7 @@ export default async function handler(req, res, deps = {}) {
                     const snap = await db.collection("mystery_box_chances")
                         .where("clientId", "==", rawUid)
                         .where("status", "==", "pending")
+                        .limit(20)
                         .get();
                     const chances = snap.docs
                         .map((d) => toPublicChanceSummary(d.id, d.data(), nowMs))
@@ -92,13 +118,18 @@ export default async function handler(req, res, deps = {}) {
                     return res.status(200).json({ ok: true, chances });
                 }
 
-                if (rawDni.length < 6) {
-                    return res.status(400).json({ ok: false, error: "Ingresá un DNI válido (mínimo 6 dígitos)." });
+                if (!checkRateLimit(`mb_lookup_${getClientIp(req)}`, 30, 60_000)) {
+                    return res.status(429).json({ ok: false, error: "Demasiados intentos. Esperá un minuto." });
+                }
+
+                if (rawDni.length < 6 || rawDni.length > 15) {
+                    return res.status(400).json({ ok: false, error: "Ingresá un DNI válido (entre 6 y 15 dígitos)." });
                 }
 
                 const snap = await db.collection("mystery_box_chances")
                     .where("clientDni", "==", rawDni)
                     .where("status", "==", "pending")
+                    .limit(10)
                     .get();
 
                 const chances = snap.docs
@@ -116,8 +147,8 @@ export default async function handler(req, res, deps = {}) {
             // 2. Status público sanitizado para /play/:id (sin devolver DNI, teléfono, nombre ni monto)
             if (action === "status") {
                 const id = String(req.query?.id || "").trim();
-                if (!id) {
-                    return res.status(400).json({ ok: false, error: "Falta el ID de la caja sorpresa" });
+                if (!id || !SAFE_CHANCE_ID_RE.test(id)) {
+                    return res.status(400).json({ ok: false, error: "ID de caja sorpresa inválido" });
                 }
                 const mbRef = db.collection("mystery_box_chances").doc(id);
                 const snap = await mbRef.get();
@@ -188,12 +219,17 @@ export default async function handler(req, res, deps = {}) {
     if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
 
     try {
-        const { id, action = "play" } = req.body || {};
-        if (!id) {
-            return res.status(400).json({ ok: false, error: "Falta el ID de la caja sorpresa" });
+        if (!checkRateLimit(`mb_post_${getClientIp(req)}`, 30, 60_000)) {
+            return res.status(429).json({ ok: false, error: "Demasiados intentos. Esperá un minuto." });
         }
 
-        const mbRef = db.collection("mystery_box_chances").doc(String(id));
+        const { id, action = "play" } = req.body || {};
+        const cleanId = String(id || "").trim();
+        if (!cleanId || !SAFE_CHANCE_ID_RE.test(cleanId)) {
+            return res.status(400).json({ ok: false, error: "ID de caja sorpresa inválido o faltante" });
+        }
+
+        const mbRef = db.collection("mystery_box_chances").doc(cleanId);
 
         if (action === "scan") {
             await db.runTransaction(async (t) => {

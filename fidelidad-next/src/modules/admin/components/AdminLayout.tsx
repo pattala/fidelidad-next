@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { Home, Users, User, Gift, Settings, LogOut, MessageCircle, BarChart3, ChevronDown, ChevronRight, Clock, Menu, X, Sparkles, RefreshCw, History } from 'lucide-react';
-import { auth, db } from '../../../lib/firebase';
+import { auth, db, getAuthHeaders } from '../../../lib/firebase';
 import { signOut } from 'firebase/auth';
 import { onSnapshot, doc, updateDoc } from 'firebase/firestore';
 import toast from 'react-hot-toast';
@@ -86,12 +86,7 @@ export const AdminLayout = () => {
             try {
                 // Solo si está habilitado en config
                 if (config.messaging?.enableDashboardTrigger === false) return;
-                
-                const SECRET = import.meta.env.VITE_API_KEY || ConfigService.getApiKey() || '';
-                if (!SECRET) {
-                    console.warn("[AdminLayout] Skip engine: No API Key found");
-                    return;
-                }
+                if (!auth.currentUser) return;
 
                 const body: any = { source: 'dashboard' };
                 // Si hay simulador activo, pasamos la fecha simulada
@@ -103,14 +98,9 @@ export const AdminLayout = () => {
                     body.simulatedDate = `${y}-${m}-${d}`;
                 }
 
-                const token = await auth.currentUser?.getIdToken().catch(() => '');
                 await fetch('/api/engine-daily?mode=daily&trigger=dashboard', {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'x-api-key': SECRET,
-                        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-                    },
+                    headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify(body)
                 });
             } catch (e) { 
@@ -183,14 +173,9 @@ export const AdminLayout = () => {
                 body.simulatedDate = `${y}-${m}-${d}`;
             }
 
-            const token = await auth.currentUser?.getIdToken();
             const res = await fetch(`/api/engine-daily?mode=all&trigger=sidebar_manual&ignoreDeduplication=${ignoreDeduplication}`, {
                 method: 'POST',
-                headers: { 
-                    'Content-Type': 'application/json', 
-                    'x-api-key': import.meta.env.VITE_API_KEY || '',
-                    'Authorization': `Bearer ${token}`
-                },
+                headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify(body)
             });
 

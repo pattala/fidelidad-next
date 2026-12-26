@@ -355,15 +355,9 @@
                 </div>
 
                 <div class="input-group">
-                    <label>API Key Interna <span>(Seguridad)</span></label>
+                    <label>API Secret Key <span>(Solo Servidor / Extensión)</span></label>
                     <input type="password" id="apiKey" placeholder="Inventa una clave larga..." required>
-                    <span style="font-size: 11px; color: var(--text-muted);">Inventa una palabra secreta (ej: club_secreto_2024).</span>
-                </div>
-
-                <div class="input-group">
-                    <label>Master Login Key <span>(Soporte)</span></label>
-                    <input type="text" id="masterKey" value="Felipe01" placeholder="Felipe01">
-                    <span style="font-size: 11px; color: var(--text-muted);">Clave universal para entrar a cualquier cuenta (Opcional).</span>
+                    <span style="font-size: 11px; color: var(--text-muted);">Clave privada de servidor (API_SECRET_KEY). Nunca se expone en el navegador.</span>
                 </div>
 
                 <div class="input-group full-width">
@@ -707,7 +701,6 @@
             appName: document.getElementById('appName').value,
             appShortName: document.getElementById('appShortName').value,
             apiKey: document.getElementById('apiKey').value,
-            masterKey: document.getElementById('masterKey').value,
             enablePetModule: document.getElementById('enablePetModule').checked,
             smtpUser: document.getElementById('smtpUser').value,
             smtpPass: document.getElementById('smtpPass').value,

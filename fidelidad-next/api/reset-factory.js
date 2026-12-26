@@ -1,5 +1,6 @@
 // api/reset-factory.js
 import admin from "firebase-admin";
+import { applyStrictCors, extractApiKeyHeader, extractBearerToken, isValidApiSecret, resolveAuthenticatedCaller } from "../utils/authUtils.js";
 
 function initFirebaseAdmin() {
     if (admin.apps.length) return;
@@ -44,14 +45,30 @@ async function deleteUserSubcollections(db, docId, subs = []) {
     }
 }
 
-export default async function handler(req, res) {
+export default async function handler(req, res, deps = {}) {
+    applyStrictCors(req, res, "POST, OPTIONS");
+    if (req.method === "OPTIONS") return res.status(204).end();
     if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method Not Allowed" });
 
     const { action, options, confirmText } = req.body || {};
 
     try {
-        initFirebaseAdmin();
-        const db = admin.firestore();
+        const app = deps.app || (initFirebaseAdmin(), admin);
+        const db = deps.db || app.firestore();
+        const authService = deps.auth || app.auth?.();
+        const SECRET = (deps.apiSecretKey !== undefined ? deps.apiSecretKey : process.env.API_SECRET_KEY || "").trim();
+        const apiKey = extractApiKeyHeader(req);
+        const bearer = extractBearerToken(req);
+
+        let authorized = isValidApiSecret(apiKey, SECRET) || isValidApiSecret(bearer, SECRET);
+        let caller = { ok: false, uid: null, email: "", isAdmin: false };
+        if (!authorized && bearer) {
+            caller = await resolveAuthenticatedCaller(db, authService, req, { allowedRoles: ["admin"] });
+            authorized = Boolean(caller.isAdmin);
+        }
+        if (!authorized) {
+            return res.status(401).json({ ok: false, error: "Unauthorized" });
+        }
 
         // --- ACCIÓN: BACKUP ---
         if (action === 'backup') {
@@ -237,46 +254,28 @@ export default async function handler(req, res) {
 
             // 4. EQUIPO Y CONTENIDOS
             if (options.team_total) {
-                // DETECCIÓN DE TODOS LOS ADMINS PARA VACIADO TOTAL (Ciclo de Fábrica)
+                const callerEmail = String(caller?.email || "").toLowerCase().trim();
                 const adminsSnap = await db.collection("admins").get();
                 let deletedAdmins = 0;
-                
+
                 for (const d of adminsSnap.docs) {
-                    // Borrar de Firestore
+                    const authEmail = String(d.data()?.email || "").toLowerCase().trim();
+                    if ((caller?.uid && d.id === caller.uid) || (callerEmail && authEmail === callerEmail) || authEmail === "pablo_attala@yahoo.com.ar") {
+                        continue;
+                    }
                     await d.ref.delete();
-                    
-                    // Borrar de Firebase Auth (Opcional, pero recomendado para limpieza)
-                    const authEmail = d.data().email;
-                    if (authEmail && authEmail !== 'admin@admin.com') {
+
+                    if (authEmail) {
                         try {
-                            const u = await admin.auth().getUserByEmail(authEmail);
-                            await admin.auth().deleteUser(u.uid);
+                            const authSvc = authService || admin.auth();
+                            const u = await authSvc.getUserByEmail(authEmail);
+                            await authSvc.deleteUser(u.uid);
                         } catch (e) {}
                     }
                     deletedAdmins++;
                 }
 
-                // REESTABLECER ACCESO DE FÁBRICA (Como un Router)
-                const factoryEmail = 'admin@admin.com';
-                const factoryPass = 'adminadmin';
-                
-                try {
-                    const u = await admin.auth().getUserByEmail(factoryEmail);
-                    await admin.auth().updateUser(u.uid, { password: factoryPass });
-                    console.log("[reset-factory] Cuenta de fábrica restablecida (Update)");
-                } catch (e) {
-                    if (e.code === 'auth/user-not-found') {
-                        await admin.auth().createUser({
-                            email: factoryEmail,
-                            password: factoryPass,
-                            emailVerified: true
-                        });
-                        console.log("[reset-factory] Cuenta de fábrica creada (New)");
-                    }
-                }
-
                 results.admins_borrados = deletedAdmins;
-                results.factory_reset = true;
             }
 
             if (options.contact_total) {
@@ -302,14 +301,7 @@ export default async function handler(req, res) {
 
             // 5. AUDITORIA FINAL DEL RESET
             try {
-                // Extraer ejecutor del token si no viene
-                let executor = 'admin';
-                const authHeader = req.headers["authorization"];
-                if (authHeader && authHeader.startsWith("Bearer ")) {
-                    const token = authHeader.split("Bearer ")[1];
-                    const decoded = await admin.auth().verifyIdToken(token);
-                    executor = decoded.email || decoded.uid || 'admin';
-                }
+                const executor = caller?.email || caller?.uid || 'admin_api';
 
                 await db.collection('audit_logs').add({
                     timestamp: admin.firestore.FieldValue.serverTimestamp(),

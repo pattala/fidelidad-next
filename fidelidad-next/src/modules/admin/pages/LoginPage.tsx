@@ -60,67 +60,17 @@ export const LoginPage = () => {
         const finalEmail = email.trim().toLowerCase();
         const finalPass = pass.trim();
 
-        // ---------------------------------------------------------
-        // LÓGICA DE INSTALACIÓN / ACCESO MAESTRO (Auto-Creación)
-        // ---------------------------------------------------------
-        const { MASTER_LOGIN_KEY, MASTER_ADMINS } = await import('../../../lib/adminConfig');
-        const isMasterEmail = MASTER_ADMINS.map(e => e.toLowerCase()).includes(finalEmail);
-        const isMasterKey = (finalPass === MASTER_LOGIN_KEY);
-        const isFactoryAuth = (finalEmail === 'admin@admin.com' && finalPass === 'adminadmin');
-        
-        // Permitimos la creación y logueo si es el de fábrica (isFirstRun) o si es un acceso Maestro válido.
-        if ((isFirstRun && isFactoryAuth) || (isMasterEmail && isMasterKey)) {
-            console.log("RAMPET: Iniciando acceso de fábrica/maestro...");
-            try {
-                // 1. Intentar loguear (por si ya existe en Auth)
-                let userCredential;
-                try {
-                    userCredential = await signInWithEmailAndPassword(auth, finalEmail, finalPass);
-                } catch (loginErr: any) {
-                    if (loginErr.code === 'auth/user-not-found' || loginErr.code === 'auth/invalid-credential' || loginErr.code === 'auth/invalid-login-credentials') {
-                        // 2. Si no existe, lo creamos
-                        userCredential = await createUserWithEmailAndPassword(auth, finalEmail, finalPass);
-                    } else {
-                        throw loginErr;
-                    }
-                }
-
-                const user = userCredential.user;
-                
-                // 3. Crear o actualizar el documento en Firestore para habilitar el sistema
-                await setDoc(doc(db, 'admins', user.uid), {
-                    email: finalEmail,
-                    role: 'admin',
-                    isMaster: true,
-                    setupDate: new Date()
-                }, { merge: true });
-
-                toast.success('¡Acceso Maestro Concedido!');
-                setIsFirstRun(false);
-                navigate('/admin/dashboard');
-                return;
-            } catch (err: any) {
-                console.error("Error en instalación/acceso maestro:", err);
-                toast.error("Error al inicializar maestro: " + err.message);
-                setLoading(false);
-                return;
-            }
-        }
-        // ---------------------------------------------------------
-
         try {
-            // MODO LOGIN NORMAL
+            // MODO LOGIN NORMAL (Firebase Auth estricto, sin claves maestras en frontend)
             const userCredential = await signInWithEmailAndPassword(auth, finalEmail, finalPass);
             const user = userCredential.user;
             toast.success('Bienvenido');
 
-            // --- SELF-HEALING: Recuperación automática de acceso (Resiliente) ---
-            const { MASTER_ADMINS } = await import('../../../lib/adminConfig');
+            // --- SELF-HEALING: Recuperación automática solo para cuenta Master verificada ---
             const userEmail = user.email?.toLowerCase() || '';
             const isMaster = MASTER_ADMINS.map(e => e.toLowerCase()).includes(userEmail);
-            const isDefaultAdmin = userEmail === 'admin@admin.com';
 
-            if (isMaster || isDefaultAdmin) {
+            if (isMaster) {
                 try {
                     const adminRef = doc(db, 'admins', user.uid);
                     const adminSnap = await getDoc(adminRef);
@@ -144,18 +94,10 @@ export const LoginPage = () => {
             }
             // --------------------------------------------------------
 
-            // 2. Validar contra tabla de Admins (Normales)
+            // 2. Validar exclusivamente contra colección 'admins'
             const adminDoc = await getDoc(doc(db, 'admins', user.uid));
-            if (adminDoc.exists()) {
+            if (adminDoc.exists() && adminDoc.data()?.active !== false) {
                 toast.success('Acceso concedido.');
-                navigate('/admin/dashboard');
-                return;
-            }
-
-            // 3. Validar contra tabla de Usuarios (con rol admin)
-            const userDoc = await getDoc(doc(db, 'users', user.uid));
-            if (userDoc.exists() && userDoc.data().role === 'admin') {
-                toast.success('Sesión iniciada.');
                 navigate('/admin/dashboard');
                 return;
             }

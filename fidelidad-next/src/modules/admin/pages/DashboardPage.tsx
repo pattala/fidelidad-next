@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { collection, getDocs, query, where, collectionGroup, orderBy, limit, doc, getDoc, onSnapshot, updateDoc, Timestamp } from 'firebase/firestore';
-import { db, auth } from '../../../lib/firebase';
+import { db, auth, getAuthHeaders } from '../../../lib/firebase';
 import { ConfigService } from '../../../services/configService';
 import { TimeService } from '../../../services/timeService';
 import { ArrowUpRight, ArrowDownLeft, TrendingUp, Gift, User, Clock, Cake, X, ChevronDown, CheckCircle, MessageCircle, AlertTriangle, RefreshCw } from 'lucide-react';
@@ -67,9 +67,10 @@ export const DashboardPage = () => {
             const toIso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
             const todayStr = toIso(startOfToday);
 
+            const authHeaders = await getAuthHeaders();
             const [metricsRes, monthSnap] = await Promise.all([
                 fetch(`/api/assign-points?q=__metrics__&desde=2020-01-01&hasta=${encodeURIComponent(todayStr)}`, {
-                    headers: { 'x-api-key': import.meta.env.VITE_API_KEY || '' }
+                    headers: authHeaders
                 }).then(r => r.json()).catch(() => null),
                 getDocs(query(
                     collectionGroup(db, 'points_history'),
@@ -189,7 +190,7 @@ export const DashboardPage = () => {
             setFetchingForecast(true);
             try {
                 const fRes = await fetch('/api/expirations?action=forecast', {
-                    headers: { 'x-api-key': import.meta.env.VITE_API_KEY || '' }
+                    headers: await getAuthHeaders()
                 });
                 const fData = await fRes.json();
                 if (fData.ok) setForecastSummary(fData.summary);
@@ -228,7 +229,7 @@ export const DashboardPage = () => {
             setExpiringUsers(prev => prev.filter(u => u.id !== user.id));
             fetch('/api/log-audit', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'x-api-key': import.meta.env.VITE_API_KEY || '' },
+                headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({
                     type: 'whatsapp_manual',
                     status: 'success',

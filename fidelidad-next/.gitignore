@@ -63,6 +63,10 @@ test-logs*
 creds/
 *.creds.json
 serviceAccountKey.json
+.env
+.env.*
+!.env.example
+*.bak
 PLANTILLA_VARIABLES.txt
 .env.vercel.tmp
 .vercel_backup_temp

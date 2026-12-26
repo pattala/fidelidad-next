@@ -134,11 +134,9 @@ export async function resolveAuthenticatedCaller(db, adminAuth, req, options = {
         } else if (db && uid) {
             const adminSnap = await db.collection("admins").doc(uid).get();
             if (adminSnap.exists) {
-                role = String(adminSnap.data()?.role || "admin").toLowerCase().trim();
-            } else {
-                const userSnap = await db.collection("users").doc(uid).get();
-                if (userSnap.exists && String(userSnap.data()?.role || "").toLowerCase() === "admin") {
-                    role = "admin";
+                const adminData = adminSnap.data() || {};
+                if (adminData.active !== false) {
+                    role = String(adminData.role || "admin").toLowerCase().trim();
                 }
             }
         }

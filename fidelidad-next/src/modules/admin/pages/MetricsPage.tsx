@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { BarChart3, TrendingUp, Users, DollarSign, Award, Sparkles, Download, Clock, Calendar, RefreshCw, ShoppingBag, ArrowUpRight, ArrowDownRight, Eye, Settings, AlertTriangle, Activity } from 'lucide-react';
 import { collection, query, where, getDocs, orderBy, limit, documentId, getCountFromServer, collectionGroup, Timestamp } from 'firebase/firestore';
-import { db } from '../../../lib/firebase';
+import { db, getAuthHeaders } from '../../../lib/firebase';
 import {
     LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
     BarChart, Bar
@@ -119,9 +119,7 @@ export const MetricsPage = () => {
         setFetchingForecast(true);
         try {
             const res = await fetch(`/api/expirations?action=forecast&simulatedDate=${simulatedDate || ''}`, {
-                headers: {
-                    'x-api-key': import.meta.env.VITE_API_KEY || ''
-                }
+                headers: await getAuthHeaders()
             });
             const data = await res.json();
             if (data.ok) {

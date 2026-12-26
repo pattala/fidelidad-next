@@ -3,7 +3,7 @@ import { ConfigService } from '../../../services/configService';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { auth, db } from '../../../lib/firebase';
 import { createUserWithEmailAndPassword, updateProfile } from 'firebase/auth';
-import { doc, setDoc, getDoc, query, where, getDocs, collection, onSnapshot, limit } from 'firebase/firestore';
+import { doc, setDoc, onSnapshot } from 'firebase/firestore';
 import { Mail, Lock, User, Phone, ArrowLeft, ArrowRight, MapPin, Building, Home, Eye, EyeOff, X, Heart, Gift, Camera } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { ARGENTINA_LOCATIONS } from '../../../data/locations';
@@ -104,28 +104,33 @@ export const ClientRegisterPage = () => {
 
         try {
             const cleanPhone = phone.replace(/\D/g, '');
-            const qPhone = query(collection(db, 'users'), where('phone_raw', '==', cleanPhone), limit(1));
-            const snapPhone = await getDocs(qPhone);
-            if (!snapPhone.empty) {
+            const checkRes = await fetch('/api/users?action=check-registration', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    phone: cleanPhone,
+                    dni,
+                    refCode: refCode ? refCode.toUpperCase() : undefined
+                })
+            });
+            const checkData = await checkRes.json().catch(() => null);
+            if (!checkRes.ok || !checkData?.ok) {
+                toast.error(checkData?.error || 'No se pudo validar el registro. Intentá nuevamente.');
+                setLoading(false);
+                return;
+            }
+            if (checkData.phoneExists) {
                 toast.error('Ese número de teléfono ya está registrado.');
                 setLoading(false);
                 return;
             }
-
-            const qDni = query(collection(db, 'users'), where('dni', '==', dni), limit(1));
-            const snapDni = await getDocs(qDni);
-            if (!snapDni.empty) {
+            if (checkData.dniExists) {
                 toast.error('Este DNI ya se encuentra registrado.');
                 setLoading(false);
                 return;
             }
 
-            let inviterUid = null;
-            if (refCode) {
-                const qRef = query(collection(db, 'users'), where('referralCode', '==', refCode.toUpperCase()), limit(1));
-                const snapRef = await getDocs(qRef);
-                if (!snapRef.empty) inviterUid = snapRef.docs[0].id;
-            }
+            const inviterUid = checkData.inviterUid || null;
 
             const myRefCode = `${name.split(' ')[0].toUpperCase()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
             const userCredential = await createUserWithEmailAndPassword(auth, email, pass);
@@ -160,12 +165,11 @@ export const ClientRegisterPage = () => {
             });
 
             const token = await user.getIdToken();
-            const apiKey = import.meta.env.VITE_API_KEY;
 
             // Optional bonuses and emails (background)
             fetch('/api/users?action=assign-socio', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}`, 'x-api-key': apiKey },
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                 body: JSON.stringify({ docId: user.uid, sendWelcome: true })
             }).catch(e => console.warn('Error post-registro:', e));
 

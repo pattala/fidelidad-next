@@ -39,8 +39,7 @@ function createMailTransporter() {
         auth: {
             user: process.env.SMTP_USER,
             pass: process.env.SMTP_PASS
-        },
-        tls: { rejectUnauthorized: false }
+        }
     });
 }
 
@@ -71,10 +70,9 @@ export default async function handler(req, res, deps = {}) {
 
     const apiKey = extractApiKeyHeader(req);
     const bearer = extractBearerToken(req);
-    const cronHeader = req.headers["x-vercel-cron"] || req.headers["X-Vercel-Cron"];
     const upstashSig = req.headers["upstash-signature"] || req.headers["Upstash-Signature"];
-    const legacyQstashHeader = req.headers["x-qstash-signature"];
     const SECRET = (deps.apiSecretKey !== undefined ? deps.apiSecretKey : process.env.API_SECRET_KEY || "").trim();
+    const CRON_SECRET = (deps.cronSecret !== undefined ? deps.cronSecret : process.env.CRON_SECRET || "").trim();
 
     const qstashVerify = upstashSig
         ? verifyQStashJwt(upstashSig, [
@@ -90,30 +88,23 @@ export default async function handler(req, res, deps = {}) {
         const transporter = deps.transporter || createMailTransporter();
         const runCampaignsFn = deps.runCampaignsFn || executeCampaignsEngine;
 
-        // Rechazar gatillo de la vieja extensión de Chrome si no viene autenticado con secreto/admin
+        const hasSecretAuth = isValidApiSecret(apiKey, SECRET) || isValidApiSecret(bearer, SECRET);
+        const hasCronAuth = Boolean(CRON_SECRET && isValidApiSecret(bearer, CRON_SECRET));
+
         let caller = { ok: false, email: "", isAdminOrEditor: false };
-        if (bearer && !isValidApiSecret(bearer, SECRET)) {
+        if (bearer && !hasSecretAuth && !hasCronAuth) {
             caller = await resolveAuthenticatedCaller(db, authService, req, { allowedRoles: ["admin", "editor"] });
         }
 
-        const hasSecretAuth = isValidApiSecret(apiKey, SECRET) || isValidApiSecret(bearer, SECRET);
-        const compatModeEnabled = (deps.strictQStashAuth ?? process.env.STRICT_QSTASH_AUTH) !== "true";
-        const isCompatQStash = !qstashVerify.ok && compatModeEnabled && (triggerSource === "qstash" || Boolean(legacyQstashHeader));
-
         const isAuthorized = Boolean(
-            cronHeader ||
             qstashVerify.ok ||
             hasSecretAuth ||
-            caller.isAdminOrEditor ||
-            isCompatQStash
+            hasCronAuth ||
+            caller.isAdminOrEditor
         );
 
         if (!isAuthorized) {
             return res.status(401).json({ ok: false, error: "Unauthorized" });
-        }
-
-        if (isCompatQStash) {
-            console.warn("[Engine-Daily][AUTH_COMPAT] Ejecutando llamada QStash sin header Upstash-Signature verificado (modo transición). Verificar signing key en Upstash Console.");
         }
 
         const configSnap = await db.collection("config").doc("general").get();
@@ -123,10 +114,10 @@ export default async function handler(req, res, deps = {}) {
         let executorDetail = "SISTEMA (Auto)";
         if (triggerSource === "dashboard" || triggerSource === "sidebar_manual") {
             executorDetail = caller.email ? `Panel (${caller.email})` : "SISTEMA (Panel)";
-        } else if (qstashVerify.ok || isCompatQStash || triggerSource === "qstash") {
+        } else if (qstashVerify.ok || triggerSource === "qstash") {
             executorDetail = "SISTEMA (QStash)";
-        } else if (cronHeader) {
-            executorDetail = "SISTEMA (Cron Vercel)";
+        } else if (hasCronAuth) {
+            executorDetail = "SISTEMA (Cron Bearer)";
         }
 
         if (simulatedDateStr) {

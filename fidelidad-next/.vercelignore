@@ -1,0 +1,21 @@
+# Vercel Ignore - Fidelidad-Next
+node_modules
+_SYSTEM_DOCS
+docs
+backups
+scratch
+scripts
+extension-club-fidelidad
+INICIAR_INSTALADOR.bat
+installer-server.js
+PLANTILLA_VARIABLES.txt
+run-audit.bat
+audit-report-*.html
+.dev_creds.json
+.main_creds.json
+creds
+*.bak
+*.log
+*.tmp
+.env
+.env.*

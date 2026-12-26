@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { db, auth } from '../../../lib/firebase';
+import { db, auth, getAuthHeaders } from '../../../lib/firebase';
 import { collection, getDocs, query, doc, updateDoc } from 'firebase/firestore';
 import { ConfigService, DEFAULT_TEMPLATES } from '../../../services/configService';
 import type { AppConfig } from '../../../types';
@@ -247,14 +247,9 @@ export const WhatsAppPage = () => {
         try {
             await markAsHandled(client.id);
 
-            const token = await auth.currentUser?.getIdToken();
             fetch('/api/log-audit', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'x-api-key': import.meta.env.VITE_API_KEY || '',
-                    'Authorization': `Bearer ${token}`
-                },
+                headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({
                     type: 'whatsapp_notification',
                     status: 'success',
@@ -309,14 +304,9 @@ export const WhatsAppPage = () => {
         try {
             await markAsHandled(client.id);
 
-            const token = await auth.currentUser?.getIdToken();
             fetch('/api/log-audit', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'x-api-key': import.meta.env.VITE_API_KEY || '',
-                    'Authorization': `Bearer ${token}`
-                },
+                headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({
                     type: 'whatsapp_notification',
                     status: 'success',

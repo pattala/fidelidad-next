@@ -37,10 +37,9 @@ app.post('/api/install', (req, res) => {
         
         fileContent += `VITE_APP_NAME=${vars.appName || 'NOMBRE_CLIENTE'}\n`;
         fileContent += `VITE_APP_SHORT_NAME=${vars.appShortName || 'CORTO'}\n\n`;
-        fileContent += `# --- Seguridad ---\n`;
-        fileContent += `VITE_API_KEY=${vars.apiKey || ''}\n`;
+        fileContent += `# --- Seguridad (SOLO servidor - NO exponer en VITE_*) ---\n`;
         fileContent += `API_SECRET_KEY=${vars.apiKey || ''}\n`;
-        fileContent += `VITE_MASTER_LOGIN_KEY=${vars.masterKey || 'Felipe01'}\n`;
+        fileContent += `STRICT_QSTASH_AUTH=true\n`;
         fileContent += `VITE_ENABLE_PET_MODULE=${vars.enablePetModule ? 'true' : 'false'}\n\n`;
         fileContent += `# --- Correo (Gmail) ---\n`;
         fileContent += `SMTP_USER=${vars.smtpUser || ''}\n`;

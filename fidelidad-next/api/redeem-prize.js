@@ -7,6 +7,7 @@ import { sendNotificationInternal } from "./notifications.js";
 import { updateNextExpirationDate } from "../utils/_expiration-utils.js";
 import { getEffectiveDate, isInsideTimeWindow } from "../utils/timeUtils.js";
 import { extractPosSkus } from "../utils/skuUtils.js";
+import { applyStrictCors, extractApiKeyHeader, extractBearerToken, isValidApiSecret, resolveAuthenticatedCaller } from "../utils/authUtils.js";
 
 // ---------- Firebase Admin ----------
 function initFirebaseAdmin() {
@@ -31,6 +32,7 @@ function getAuth() {
 
 // ---------- Handler ----------
 export default async function handler(req, res) {
+    applyStrictCors(req, res, "POST, OPTIONS");
     if (req.method === "OPTIONS") return res.status(204).end();
     if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method Not Allowed" });
 
@@ -41,26 +43,43 @@ export default async function handler(req, res) {
         // 1. Autenticación (Dual Mode)
         let isAdmin = false;
         let requestUid = null;
+        let callerEmail = "";
+        let callerRole = "admin";
 
-        const apiKey = req.headers["x-api-key"];
-        const authHeader = req.headers["authorization"];
+        const apiKey = extractApiKeyHeader(req);
+        const bearer = extractBearerToken(req);
+        const expectedSecret = (process.env.API_SECRET_KEY || "").trim();
 
-        if (apiKey && process.env.API_SECRET_KEY && apiKey === process.env.API_SECRET_KEY) {
+        if (isValidApiSecret(apiKey, expectedSecret) || isValidApiSecret(bearer, expectedSecret)) {
             isAdmin = true;
-        } else if (authHeader && authHeader.startsWith("Bearer ")) {
-            const token = authHeader.split("Bearer ")[1];
-            try {
-                const decoded = await getAuth().verifyIdToken(token);
-                requestUid = decoded.uid;
-            } catch (e) {
+            callerRole = "api";
+            callerEmail = "api";
+        } else if (bearer) {
+            const caller = await resolveAuthenticatedCaller(db, getAuth(), req, { allowedRoles: ["admin", "editor"] });
+            if (!caller.ok) {
                 return res.status(401).json({ ok: false, error: "Invalid Token" });
+            }
+            requestUid = caller.uid;
+            callerEmail = caller.email || caller.uid;
+            if (caller.isAdminOrEditor) {
+                isAdmin = true;
+                callerRole = caller.role || "admin";
+            } else {
+                callerRole = "client";
             }
         } else {
             return res.status(401).json({ ok: false, error: "Unauthorized" });
         }
 
+        if (!isAdmin && uid && uid !== requestUid) {
+            return res.status(403).json({ ok: false, error: "Forbidden: Can only redeem for self" });
+        }
+
         const targetUid = isAdmin ? uid : requestUid;
         if (!targetUid || !prizeId) return res.status(400).json({ ok: false, error: "Missing UID or prizeId" });
+
+        req._verifiedExecutor = callerEmail || "admin";
+        req._verifiedExecutorRole = callerRole || "admin";
 
         // 2. Fetch Data
         const [clientSnap, prizeSnap, configSnap] = await Promise.all([
@@ -75,6 +94,10 @@ export default async function handler(req, res) {
         const clientData = clientSnap.data();
         const prizeData = prizeSnap.data();
         const config = configSnap.exists ? configSnap.data() : {};
+
+        if (prizeData.active === false) {
+            return res.status(400).json({ ok: false, error: "Prize is not active" });
+        }
 
         const pointsNeeded = Number(prizeData.pointsRequired) || 0;
         const currentPoints = Number((clientData.points !== undefined) ? clientData.points : (clientData.puntos ?? 0));
@@ -92,8 +115,9 @@ export default async function handler(req, res) {
         if (currentPoints < pointsNeeded) return res.status(400).json({ ok: false, error: "Insufficient points" });
         if ((Number(prizeData.stock) || 0) <= 0) return res.status(400).json({ ok: false, error: "No stock available" });
 
-        // --- RELOJ SIMULADO ---
-        const now = await getEffectiveDate(db, simulatedDate);
+        // --- RELOJ SIMULADO (solo admin/API puede simular fecha) ---
+        const effectiveSimDate = isAdmin ? simulatedDate : null;
+        const now = await getEffectiveDate(db, effectiveSimDate);
 
         // Expiration check
         if (prizeData.expirationDate) {
@@ -348,25 +372,16 @@ export default async function handler(req, res) {
                 const isPushConfigured = (messagingCfg.pushEnabled !== false) && channels.includes('push');
                 const isEmailConfigured = (messagingCfg.emailEnabled !== false) && channels.includes('email');
 
-                // Executor for Audit Logs
-                const executorRole = req.headers["x-executor-role"] || 'admin';
-                let executor = 'admin';
-                if (authHeader && authHeader.startsWith("Bearer ")) {
-                    const token = authHeader.split("Bearer ")[1];
-                    try {
-                        const decoded = await getAuth().verifyIdToken(token);
-                        executor = decoded.email || decoded.uid || 'admin';
-                    } catch (e) {
-                        console.error("Executor extraction error (redemption):", e.message);
-                    }
-                }
+                // Executor verificado desde token/API key
+                const executorRole = req._verifiedExecutorRole || 'admin';
+                const executor = req._verifiedExecutor || 'admin';
 
                 // Prioritize CURRENT HOST to bypass Vercel Deployment Protection
                 const currentHost = req.headers.host;
                 const proto = req.headers['x-forwarded-proto'] || 'https';
                 const baseUrl = currentHost ? `${proto}://${currentHost}` : (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : 'http://localhost:3000');
 
-                const SECRET = (process.env.API_SECRET_KEY || process.env.MI_API_SECRET || process.env.VITE_API_KEY || "").trim();
+                const SECRET = (process.env.API_SECRET_KEY || process.env.MI_API_SECRET || "").trim();
                 const internalAuth = {
                     'x-api-key': SECRET,
                     'x-api-secret': SECRET

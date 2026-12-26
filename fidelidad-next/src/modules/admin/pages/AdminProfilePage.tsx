@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { updatePassword, reauthenticateWithCredential, EmailAuthProvider } from 'firebase/auth';
-import { auth } from '../../../lib/firebase';
+import { auth, getAuthHeaders } from '../../../lib/firebase';
 import toast from 'react-hot-toast';
 import { Lock, User, Users, Trash2, Eye, EyeOff } from 'lucide-react';
 import { useAdminAuth } from '../contexts/AdminAuthContext';
@@ -181,14 +181,9 @@ const TeamManagement = () => {
         const toastId = toast.loading('Enviando invitación...');
 
         try {
-            const token = await auth.currentUser?.getIdToken();
             const response = await fetch('/api/users?action=invite-admin', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'x-api-key': import.meta.env.VITE_API_KEY || '',
-                    'Authorization': `Bearer ${token}`
-                },
+                headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({
                     email: newEmail,
                     role: newRole,
@@ -221,15 +216,11 @@ const TeamManagement = () => {
         const toastId = toast.loading('Revocando acceso...');
 
         try {
-            const token = await auth.currentUser?.getIdToken();
             const response = await fetch('/api/users?action=delete', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'x-api-key': import.meta.env.VITE_API_KEY || '',
-                    'Authorization': `Bearer ${token}`
-                },
+                headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({
+                    docId: id,
                     uid: id,
                     email,
                     targetCollection: 'admins' // Unified endpoint support

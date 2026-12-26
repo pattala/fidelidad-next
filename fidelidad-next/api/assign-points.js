@@ -1,8 +1,9 @@
 
 // api/assign-points.js
 // Asigna puntos a un cliente de forma segura.
-// Soporta modo ADMIN (x-api-key) y modo USUARIO (Token Firebase).
+// Soporta modo ADMIN (x-api-key o Bearer Admin/Editor) y modo USUARIO (Token Firebase).
 
+import crypto from "crypto";
 import admin from "firebase-admin";
 import { updateNextExpirationDate, getValidityDays } from "../utils/_expiration-utils.js";
 import { getEffectiveDate, getTrueEffectiveDate, isInsideTimeWindow, computeOffsetDaysFromDate } from "../utils/timeUtils.js";
@@ -409,9 +410,15 @@ export default async function handler(req, res) {
             const db = getDb();
             const { q } = req.query;
             const apiKey = extractApiKeyHeader(req);
+            const bearer = extractBearerToken(req);
             const expectedSecret = (process.env.API_SECRET_KEY || "").trim();
 
-            if (!isValidApiSecret(apiKey, expectedSecret)) {
+            let authorized = isValidApiSecret(apiKey, expectedSecret) || isValidApiSecret(bearer, expectedSecret);
+            if (!authorized && bearer) {
+                const caller = await resolveAuthenticatedCaller(db, getAuth(), req, { allowedRoles: ["admin", "editor"] });
+                authorized = caller.isAdminOrEditor;
+            }
+            if (!authorized) {
                 return res.status(401).json({ ok: false, error: "Unauthorized" });
             }
 
@@ -683,21 +690,28 @@ export default async function handler(req, res) {
         // 1. Autenticación (DUAL MODE)
         let isAdmin = false;
         let requestUid = null;
+        let executorRole = 'client';
+        let verifiedExecutor = 'admin';
 
         const apiKey = extractApiKeyHeader(req);
         const bearer = extractBearerToken(req);
-        const executorRole = req.headers?.["x-executor-role"] || 'admin';
         const expectedSecret = (process.env.API_SECRET_KEY || "").trim();
 
         if (isValidApiSecret(apiKey, expectedSecret) || isValidApiSecret(bearer, expectedSecret)) {
             isAdmin = true;
+            executorRole = 'api';
+            verifiedExecutor = 'api';
         } else if (bearer) {
             const caller = await resolveAuthenticatedCaller(db, getAuth(), req, { allowedRoles: ["admin", "editor"] });
             if (!caller.ok) {
                 return res.status(401).json({ ok: false, error: "Invalid Token" });
             }
-            if (caller.isAdminOrEditor) isAdmin = true;
             requestUid = caller.uid;
+            verifiedExecutor = caller.email || caller.uid || 'client';
+            if (caller.isAdminOrEditor) {
+                isAdmin = true;
+                executorRole = caller.role || 'admin';
+            }
         } else {
             return res.status(401).json({ ok: false, error: "Unauthorized" });
         }
@@ -728,10 +742,10 @@ export default async function handler(req, res) {
         let newAccumulatedBalance = currentAccumulated; // Por defecto mantenemos el saldo anterior
         const finalAmount = amountOverride || amount;
 
-        // --- RELOJ SIMULADO ---
-        // Se define aquí arriba para usar en todos los modos (Admin, Usuario, Reglas)
-        const now = await getEffectiveDate(db, req.body?.simulatedDate);
-        const trueNow = await getTrueEffectiveDate(db, req.body?.simulatedDate);
+        // --- RELOJ SIMULADO (solo admin/API puede simular fecha) ---
+        const allowedSimDate = isAdmin ? req.body?.simulatedDate : null;
+        const now = await getEffectiveDate(db, allowedSimDate);
+        const trueNow = await getTrueEffectiveDate(db, allowedSimDate);
         const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
         if (isAdmin && finalAmount) {
@@ -828,24 +842,52 @@ export default async function handler(req, res) {
             req.body.calculatedPromoDetails = promoDetails;
         } else {
             // Modo Reglas de Negocio (Bienvenida, Dirección, etc)
+            const cSnapData = clientSnap.exists ? (clientSnap.data() || {}) : {};
+            const awardedFlags = cSnapData.rewards_awarded || {};
+            const hasCompleteAddress = cSnapData.domicilio?.status === 'complete' ||
+                Boolean((cSnapData.calle || cSnapData.domicilio?.components?.calle) &&
+                    (cSnapData.localidad || cSnapData.domicilio?.components?.localidad) &&
+                    (cSnapData.provincia || cSnapData.domicilio?.components?.provincia));
+
             if (reason === 'profile_address') {
-                // VERIFICACIÓN DE SEGURIDAD: ¿Ya recibió este bono?
+                // VERIFICACIÓN DE SEGURIDAD: ¿Ya recibió este bono o completó dirección?
                 const historySnap = await db.collection('users').doc(targetUid).collection('points_history')
                     .where('reason', '==', 'profile_address')
                     .limit(1)
                     .get();
-                
-                if (!historySnap.empty) {
+
+                if (awardedFlags.profile_address || !historySnap.empty) {
                     return res.status(400).json({ ok: false, error: "Bono de domicilio ya otorgado anteriormente" });
                 }
+                if (!isAdmin && !hasCompleteAddress) {
+                    return res.status(400).json({ ok: false, error: "El domicilio debe estar completo para otorgar este bono" });
+                }
 
-                points = Number(config.pointsForAddress) || 50;
+                points = config.enableAddressBonus === false ? 0 : (Number(config.pointsForAddress) || 50);
             } else if (reason === 'welcome_signup') {
-                const welcomePts = Number(config.welcomePoints) || 0;
-                const addressPts = metadata?.includeAddressBonus ? (Number(config.pointsForAddress) || 0) : 0;
+                const welcomeSnap = await db.collection('users').doc(targetUid).collection('points_history')
+                    .where('reason', '==', 'welcome_signup')
+                    .limit(1)
+                    .get();
+                if (awardedFlags.welcome_signup || !welcomeSnap.empty) {
+                    return res.status(200).json({
+                        ok: true,
+                        alreadyAwarded: true,
+                        pointsAdded: 0,
+                        newBalance: Number(cSnapData.points ?? cSnapData.puntos ?? 0),
+                        message: "Bono de bienvenida ya otorgado anteriormente"
+                    });
+                }
+
+                const welcomePts = config.enableWelcomeBonus === false ? 0 : (Number(config.welcomePoints) || 0);
+                let addressPts = 0;
+                if (metadata?.includeAddressBonus && !awardedFlags.profile_address && (isAdmin || hasCompleteAddress)) {
+                    addressPts = config.enableAddressBonus === false ? 0 : (Number(config.pointsForAddress) || 0);
+                    req._includeAddressBonusAwarded = addressPts > 0;
+                }
                 points = welcomePts + addressPts;
-                
-                if (metadata?.includeAddressBonus && addressPts > 0) {
+
+                if (addressPts > 0) {
                     req.body.calculatedPromoDetails = " (Registro + Domicilio)";
                 }
             } else {
@@ -866,7 +908,7 @@ export default async function handler(req, res) {
 
         let recordDate = trueNow;
         let recordDateStr = todayStr;
-        if (req.body?.date) {
+        if (isAdmin && req.body?.date) {
             if (req.body.date === todayStr) {
                 recordDate = trueNow;
                 recordDateStr = todayStr;
@@ -940,10 +982,24 @@ export default async function handler(req, res) {
             }
 
             // Validación de Ventana Horaria y Caja Sorpresa (antes de escribir historyRef para guardar mysteryBoxId)
+            if (reason === 'welcome_signup' && cData.rewards_awarded?.welcome_signup) {
+                result = {
+                    ok: true,
+                    alreadyAwarded: true,
+                    pointsAdded: 0,
+                    newBalance: Number(cData.points ?? cData.puntos ?? 0),
+                    newAccumulatedBalance: Number(cData.accumulated_balance ?? 0)
+                };
+                return;
+            }
+            if (reason === 'profile_address' && cData.rewards_awarded?.profile_address) {
+                throw new Error("Bono de domicilio ya otorgado anteriormente");
+            }
+
             const startConfig = config.messaging?.engineAllowedStartHour ?? 6;
             const endConfig = config.messaging?.engineAllowedEndHour ?? 6;
             const isInsideWindow = isInsideTimeWindow(startConfig, endConfig, now);
-            const isExplicitSimulatedDate = Boolean(req.body?.simulatedDate);
+            const isExplicitSimulatedDate = Boolean(allowedSimDate);
             const mbOutcome = resolveMysteryBoxOutcome({
                 mysteryBoxConfig: config.mysteryBox,
                 finalAmount,
@@ -955,7 +1011,7 @@ export default async function handler(req, res) {
             });
             let generatedMbId = null;
             if (mbOutcome.shouldGenerate) {
-                generatedMbId = 'MBX-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).substring(2, 6).toUpperCase();
+                generatedMbId = 'MBX-' + Date.now().toString(36).toUpperCase() + '-' + crypto.randomBytes(4).toString('hex').toUpperCase();
             }
             if (mbOutcome.blockedReason === 'manual_cooldown') {
                 result.mysteryBoxManualBlockedReason = 'cooldown';
@@ -984,6 +1040,7 @@ export default async function handler(req, res) {
                     accumulated_balance: newAccumulatedBalance,
                     accumulated_balance_updated_at: admin.firestore.FieldValue.serverTimestamp(),
                     [`rewards_awarded.${reason}`]: true,
+                    ...(req._includeAddressBonusAwarded ? { 'rewards_awarded.profile_address': true } : {}),
                     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
                     lastPurchaseDate: admin.firestore.Timestamp.fromDate(recordDate),
                     ...(generatedMbId && mbOutcome.isManualBox ? { lastManualMysteryBoxAt: manualMbTs } : {}),
@@ -1421,22 +1478,14 @@ export default async function handler(req, res) {
         // 6. NOTIFICACIONES Y MENSAJERÍA (Fuera de la transacción para evitar re-intentos innecesarios)
         try {
             const messagingCfg = config.messaging || {};
-            const SECRET = (process.env.API_SECRET_KEY || process.env.MI_API_SECRET || process.env.VITE_API_KEY || "").trim();
+            const SECRET = (process.env.API_SECRET_KEY || process.env.MI_API_SECRET || "").trim();
             const internalAuth = { 'x-api-key': SECRET, 'x-api-secret': SECRET };
 
             const currentHost = req.headers.host;
             const baseUrl = currentHost ? `https://${currentHost}` : (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : 'http://localhost:3000');
 
-            // Executor for Audit Logs
-            let executor = 'admin';
-            if (bearer) {
-                try {
-                    const decoded = await getAuth().verifyIdToken(bearer);
-                    executor = decoded.email || decoded.uid || 'admin';
-                } catch (e) {
-                    console.error("Executor extraction error:", e.message);
-                }
-            }
+            // Executor verificado desde token/API Key
+            const executor = verifiedExecutor || 'admin';
 
             // WhatsApp Logic (Generation for Panel/Extension)
             const event = 'pointsAdded';
@@ -2017,7 +2066,7 @@ export async function reversePointsHandler(req, res, deps = {}) {
                         balanceAfter: txResult.newBalance,
                         mysteryBoxCancelled: txResult.mysteryBoxCancelled
                     }],
-                    executor: req.headers?.["x-executor-role"] || 'pos-wise-nobel'
+                    executor: 'api-pos'
                 });
             } catch (auditErr) {
                 console.error("Audit log error (reverse):", auditErr);

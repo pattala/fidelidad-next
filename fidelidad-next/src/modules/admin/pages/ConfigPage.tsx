@@ -12,11 +12,10 @@ import { MysteryBoxConfig } from '../components/MysteryBoxConfig';
 // import { ChannelSelector } from '../components/ChannelSelector';
 import type { AppConfig, MessagingChannel } from '../../../types';
 import { collection, query, where, getDocs, orderBy, limit } from 'firebase/firestore';
-import { db } from '../../../lib/firebase';
+import { auth, db, getAuthHeaders } from '../../../lib/firebase';
 import { useAdminAuth } from '../contexts/AdminAuthContext';
 import { useNavigate } from 'react-router-dom';
 import { TimeService } from '../../../services/timeService';
-import { auth } from '../../../lib/firebase';
 
 const ChannelSelector = ({
     label,
@@ -161,7 +160,7 @@ export const ConfigPage = () => {
         prizes_total: "Borra todo el catálogo de premios.",
         campaigns_total: "Borra todas las campañas automáticas configuradas.",
         sorteos_total: "Borra todo el historial y configuración activa de las Cajas Misteriosas (Sorteos).",
-        team_total: "⚠️ PELIGRO: Borra a todos los administradores y restaura la cuenta admin@admin.com por defecto.",
+        team_total: "⚠️ PELIGRO: Borra todos los administradores secundarios (conservando el administrador maestro y la sesión actual).",
         contact_total: "Borra todas las redes sociales y links de contacto configurados.",
         legales_total: "Restaura los términos y condiciones al texto original.",
         audit_total: "Borra el registro de auditoría (logs de quién hizo qué)."
@@ -412,15 +411,9 @@ export const ConfigPage = () => {
 
         const toastId = toast.loading('Ejecutando revisión de vencimientos...');
         try {
-            const token = await auth.currentUser?.getIdToken();
             const res = await fetch('/api/expirations?action=check', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    // @ts-ignore
-                    'x-api-key': import.meta.env.VITE_API_KEY || '',
-                    'Authorization': `Bearer ${token}`
-                },
+                headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({
                     simulatedDate: TimeService.now().toISOString()
                 })
@@ -1044,21 +1037,8 @@ export const ConfigPage = () => {
 
                                                     <div className="bg-white/50 p-4 rounded-xl border border-purple-100">
                                                         <label className="text-[10px] font-black text-purple-600 uppercase tracking-widest block mb-2">Paso 2: Configurar API Key</label>
-                                                        <div className="flex items-center gap-2 bg-white p-2 rounded-lg border border-purple-50 group">
-                                                            <code className="text-[11px] text-gray-600 flex-1 truncate font-mono">
-                                                                {import.meta.env.VITE_API_KEY || "Llave Secreta no encontrada"}
-                                                            </code>
-                                                            <button 
-                                                                onClick={() => {
-                                                                    const apiKey = import.meta.env.VITE_API_KEY || "";
-                                                                    navigator.clipboard.writeText(apiKey);
-                                                                    toast.success("API Key copiada", { icon: '🔑' });
-                                                                }}
-                                                                className="p-2 hover:bg-purple-50 rounded-lg text-purple-600 transition-all active:scale-90"
-                                                                title="Copiar API Key"
-                                                            >
-                                                                <Copy size={14} />
-                                                            </button>
+                                                        <div className="bg-white p-2.5 rounded-lg border border-purple-50 text-[11px] text-gray-600 font-medium">
+                                                            Por seguridad, la clave <code className="font-mono font-bold text-purple-700">API_SECRET_KEY</code> no se expone en el navegador. Copiala desde Vercel (Settings &rarr; Environment Variables) o desde tu archivo <code className="font-mono">PLANTILLA_VARIABLES.txt</code>.
                                                         </div>
                                                         <p className="text-[9px] text-gray-400 mt-2 italic">Pegar este valor en "API Key" dentro de la extensión.</p>
                                                     </div>
@@ -3343,10 +3323,13 @@ export const ConfigPage = () => {
                                             const resultsDiv = document.getElementById('testUserResults');
                                             if (!resultsDiv) return;
                                             if (val.length < 3) {
-                                                resultsDiv.innerHTML = '';
+                                                resultsDiv.replaceChildren();
                                                 return;
                                             }
-                                            resultsDiv.innerHTML = '<div class="p-3 text-sm text-gray-500 text-center">Buscando...</div>';
+                                            const loadingEl = document.createElement('div');
+                                            loadingEl.className = 'p-3 text-sm text-gray-500 text-center';
+                                            loadingEl.textContent = 'Buscando...';
+                                            resultsDiv.replaceChildren(loadingEl);
                                             
                                             // Buscar en Firebase
                                             const q = query(collection(db, 'users'), orderBy('name'), limit(5));
@@ -3360,21 +3343,39 @@ export const ConfigPage = () => {
                                             });
                                             
                                             if (results.length === 0) {
-                                                resultsDiv.innerHTML = '<div class="p-3 text-sm text-gray-500 text-center">No se encontraron usuarios.</div>';
+                                                const emptyEl = document.createElement('div');
+                                                emptyEl.className = 'p-3 text-sm text-gray-500 text-center';
+                                                emptyEl.textContent = 'No se encontraron usuarios.';
+                                                resultsDiv.replaceChildren(emptyEl);
                                                 return;
                                             }
                                             
                                             (window as any)._testUsers = results; // Guardar temporalmente
                                             
-                                            resultsDiv.innerHTML = results.map((u, idx) => `
-                                                <div class="p-3 hover:bg-purple-50 cursor-pointer flex justify-between items-center border-b border-gray-100 last:border-0 transition" onclick="window._selectTestUser(${idx})">
-                                                    <div>
-                                                        <div class="font-bold text-gray-800 text-sm">${u.name || 'Sin nombre'}</div>
-                                                        <div class="text-xs text-gray-500">${u.email || u.phone || 'Sin datos de contacto'}</div>
-                                                    </div>
-                                                    <div class="text-xs bg-purple-100 text-purple-700 px-2 py-1 rounded-full font-bold">${u.points || 0} pts</div>
-                                                </div>
-                                            `).join('');
+                                            const nodes = results.map((u, idx) => {
+                                                const row = document.createElement('div');
+                                                row.className = 'p-3 hover:bg-purple-50 cursor-pointer flex justify-between items-center border-b border-gray-100 last:border-0 transition';
+                                                row.addEventListener('click', () => (window as any)._selectTestUser?.(idx));
+
+                                                const left = document.createElement('div');
+                                                const nameEl = document.createElement('div');
+                                                nameEl.className = 'font-bold text-gray-800 text-sm';
+                                                nameEl.textContent = u.name || 'Sin nombre';
+                                                const contactEl = document.createElement('div');
+                                                contactEl.className = 'text-xs text-gray-500';
+                                                contactEl.textContent = u.email || u.phone || 'Sin datos de contacto';
+                                                left.appendChild(nameEl);
+                                                left.appendChild(contactEl);
+
+                                                const badge = document.createElement('div');
+                                                badge.className = 'text-xs bg-purple-100 text-purple-700 px-2 py-1 rounded-full font-bold';
+                                                badge.textContent = `${u.points || 0} pts`;
+
+                                                row.appendChild(left);
+                                                row.appendChild(badge);
+                                                return row;
+                                            });
+                                            resultsDiv.replaceChildren(...nodes);
                                         }}
                                     />
                                 </div>

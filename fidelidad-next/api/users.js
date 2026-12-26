@@ -1,19 +1,59 @@
 // /api/users.js
-// Consolidated users API: Create, Delete, and Assign Socio Number.
-// Actions: 'create' (default), 'delete', 'assign-socio'
+// Consolidated users API: Create, Delete, Assign Socio, Invite Admin, Registration Check & Legacy Activation.
 
 import admin from "firebase-admin";
 import { getValidityDays } from "../utils/_expiration-utils.js";
 import { getEffectiveDate } from "../utils/timeUtils.js";
-import { applyStrictCors, extractApiKeyHeader, extractBearerToken, isValidApiSecret, resolveAuthenticatedCaller } from "../utils/authUtils.js";
+import { applyStrictCors, extractApiKeyHeader, extractBearerToken, isValidApiSecret, resolveAuthenticatedCaller, timingSafeEqualStr } from "../utils/authUtils.js";
 import { buildUserSearchFields } from "../utils/searchUtils.js";
 import nodemailer from 'nodemailer';
 
 const transporter = nodemailer.createTransport({
     service: 'gmail',
-    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
-    tls: { rejectUnauthorized: false }
+    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
 });
+
+const usersRateStore = new Map();
+function getClientIp(req) {
+    const fwd = String(req?.headers?.["x-forwarded-for"] || "").split(",")[0].trim();
+    return fwd || String(req?.headers?.["x-real-ip"] || req?.socket?.remoteAddress || "unknown");
+}
+function checkUsersRateLimit(bucketKey, maxRequests = 20, windowMs = 60_000) {
+    const now = Date.now();
+    if (usersRateStore.size > 2000) {
+        for (const [k, v] of usersRateStore.entries()) {
+            if (now > v.resetAt) usersRateStore.delete(k);
+        }
+    }
+    const existing = usersRateStore.get(bucketKey);
+    if (!existing || now > existing.resetAt) {
+        usersRateStore.set(bucketKey, { count: 1, resetAt: now + windowMs });
+        return true;
+    }
+    if (existing.count >= maxRequests) return false;
+    existing.count += 1;
+    return true;
+}
+
+function escapeHtml(str) {
+    return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+function safeColor(raw, fallback = '#2563eb') {
+    const val = String(raw || '').trim();
+    return /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(val) ? val : fallback;
+}
+
+function safeUrl(raw) {
+    const val = String(raw || '').trim();
+    if (!val) return '';
+    return (/^https?:\/\//i.test(val) || (val.startsWith('/') && !val.startsWith('//'))) ? val : '';
+}
 
 // ---------- Firebase Admin Init ----------
 function initFirebaseAdmin() {
@@ -131,7 +171,7 @@ async function handleCreate(req, res, db) {
             status: 'success',
             summary: `Usuario creado: ${fsPayload.nombre} (Socio #${fsPayload.socioNumber || 'N/A'}, DNI ${fsPayload.dni})`,
             details: { email: fsPayload.email, source: fsPayload.source },
-            executor: req.headers["x-executor-email"] || "admin" // V.1.4.33
+            executor: req._callerEmail || "admin"
         });
 
         return res.status(200).json({ ok: true, auth: { uid: authUID, created: createdAuth }, firestore: { docId: fsDocRef.id, created: createdFs } });
@@ -140,10 +180,17 @@ async function handleCreate(req, res, db) {
 
 // --- SUB-HANDLER: DELETE USER ---
 async function handleDelete(req, res, db) {
-    const { docId, authUID: provAuthUID, email: provEmail, targetCollection = 'users' } = req.body;
-    if (!docId && !provAuthUID && !provEmail) return res.status(400).json({ ok: false, error: "Falta identificador" });
+    const { docId, uid: provUid, authUID: provAuthUID, email: provEmail, targetCollection = 'users' } = req.body || {};
+    const resolvedDocId = docId || provUid;
+    if (targetCollection !== 'users' && targetCollection !== 'admins') {
+        return res.status(400).json({ ok: false, error: "Colección no permitida" });
+    }
+    if (targetCollection === 'admins' && !req._callerIsAdmin) {
+        return res.status(403).json({ ok: false, error: "Solo administradores pueden eliminar cuentas admin" });
+    }
+    if (!resolvedDocId && !provAuthUID && !provEmail) return res.status(400).json({ ok: false, error: "Falta identificador" });
     try {
-        let userId = docId, authUID = provAuthUID, email = provEmail;
+        let userId = resolvedDocId, authUID = provAuthUID, email = provEmail;
         if (userId) {
             const snap = await db.collection(targetCollection).doc(userId).get();
             if (snap.exists) {
@@ -286,23 +333,25 @@ async function handleAssignSocio(req, res, db) {
         const userEmail = clientData.email || '';
 
         // 3. Registrar puntos de bienvenida en points_history (con expiresAt)
-        if (sendWelcome) {
-            // Recalculate bonus points robustly
-            const welcomePoints = Number(config.welcomePoints) || 0;
-            const addressPoints = Number(config.pointsForAddress) || 0;
-            const isAddressComplete = !!(clientData.provincia && clientData.localidad && clientData.calle && clientData.numero);
-            
-            const metadataBonus = clientData.metadata?.bonusDetails || {};
-            const wPoints = metadataBonus.welcome !== undefined ? Number(metadataBonus.welcome) : welcomePoints;
-            const aPoints = metadataBonus.address !== undefined ? Number(metadataBonus.address) : (isAddressComplete ? addressPoints : 0);
-            
+        const alreadyAwardedWelcome = Boolean(clientData.rewards_awarded?.assign_socio_welcome || clientData.rewards_awarded?.welcome_signup);
+        let waWelcomeMsg = "";
+
+        if (sendWelcome && !alreadyAwardedWelcome) {
+            // Calcular bonos autoritativos desde config del servidor (sin confiar en metadata del cliente)
+            const welcomePoints = config.enableWelcomeBonus === false ? 0 : (Number(config.welcomePoints) || 0);
+            const addressPoints = config.enableAddressBonus === false ? 0 : (Number(config.pointsForAddress) || 0);
+            const isAddressComplete = clientData.domicilio?.status === 'complete' ||
+                !!(clientData.provincia && clientData.localidad && clientData.calle && clientData.numero);
+
+            const wPoints = welcomePoints;
+            const aPoints = (!clientData.rewards_awarded?.profile_address && isAddressComplete) ? addressPoints : 0;
             const totalBonus = wPoints + aPoints;
 
             const expirationRules = config.expirationRules || [];
             const validityDays = getValidityDays(totalBonus, expirationRules);
 
-            // Calcular fecha de vencimiento usando reglas de escala
-            const now = await getEffectiveDate(db, req.query?.simulatedDate || req.body?.simulatedDate);
+            const simParam = req._isAdminOrApi ? (req.query?.simulatedDate || req.body?.simulatedDate) : null;
+            const now = await getEffectiveDate(db, simParam);
             const expirationDate = new Date(now);
             expirationDate.setDate(expirationDate.getDate() + validityDays);
             expirationDate.setHours(12, 0, 0, 0); // Normalize to midday to prevent timezone drift
@@ -337,17 +386,24 @@ async function handleAssignSocio(req, res, db) {
                 });
             }
 
+            const clientFlagsUpdate = {
+                'rewards_awarded.assign_socio_welcome': true,
+                ...(wPoints > 0 ? { 'rewards_awarded.welcome_signup': true } : {}),
+                ...(aPoints > 0 ? { 'rewards_awarded.profile_address': true } : {})
+            };
+
             if (totalBonus > 0) {
-                // Actualizar puntos y vencimiento en el user doc
                 batch.update(clienteRef, {
+                    ...clientFlagsUpdate,
                     points: admin.firestore.FieldValue.increment(totalBonus),
                     puntos: admin.firestore.FieldValue.increment(totalBonus),
                     nextExpirationDate: `${expY}-${expM}-${expD}`,
                     nextExpirationAmount: totalBonus
                 });
+            } else {
+                batch.update(clienteRef, clientFlagsUpdate);
             }
 
-            // Inbox: mensaje de bienvenida (siempre, con o sin puntos)
             // Inbox: mensaje de bienvenida (siempre, con o sin puntos)
             const messagingCfg = config.messaging || {};
             const evChannelsWelcome = messagingCfg.eventConfigs?.welcome?.channels || ['email', 'push'];
@@ -355,7 +411,6 @@ async function handleAssignSocio(req, res, db) {
             const canInboxWelcome = messagingCfg.inboxEnabled !== false;
             const canWhatsAppWelcome = messagingCfg.whatsappEnabled !== false && evChannelsWelcome.includes('whatsapp');
 
-            let waWelcomeMsg = "";
             if (canWhatsAppWelcome) {
                 let wTmpl = messagingCfg.templates?.welcome_whatsapp || messagingCfg.templates?.welcome || "¡Bienvenido a {siteName}! Tu nro de socio es #{numero_socio}.";
                 waWelcomeMsg = wTmpl
@@ -392,27 +447,29 @@ async function handleAssignSocio(req, res, db) {
 
             // 4. Enviar email de bienvenida condicionado a la configuración maestra
             if (userEmail && canEmailWelcome) {
-                const baseUrl = process.env.PUBLIC_BASE_URL || `https://${req.headers.host}`;
-                await fetch(`${baseUrl}/api/notifications?action=email`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.API_SECRET_KEY || "" },
-                    body: JSON.stringify({
-                        to: userEmail,
-                        templateId: 'bienvenida',
-                        // CRITICAL: Welcome email variables mapping.
-                        // Do not modify these aliases (puntos, socio) as they are used in Admin Panel templates.
-                        templateData: {
-                            nombre: userName,
-                            nombre_completo: userName, // Alias
-                            numero_socio: assignedNumber,
-                            socio: assignedNumber, // Alias
-                            puntos_ganados: totalBonus,
-                            puntos: totalBonus, // Alias
-                            fecha_vencimiento: expirationDateStr,
-                            siteName
-                        }
-                    })
-                }).catch(console.error);
+                const baseUrl = process.env.PUBLIC_BASE_URL || process.env.PWA_URL || (req.headers.host ? `https://${req.headers.host}` : '');
+                if (baseUrl) {
+                    await fetch(`${baseUrl}/api/notifications?action=email`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.API_SECRET_KEY || "" },
+                        body: JSON.stringify({
+                            to: userEmail,
+                            templateId: 'bienvenida',
+                            // CRITICAL: Welcome email variables mapping.
+                            // Do not modify these aliases (puntos, socio) as they are used in Admin Panel templates.
+                            templateData: {
+                                nombre: userName,
+                                nombre_completo: userName, // Alias
+                                numero_socio: assignedNumber,
+                                socio: assignedNumber, // Alias
+                                puntos_ganados: totalBonus,
+                                puntos: totalBonus, // Alias
+                                fecha_vencimiento: expirationDateStr,
+                                siteName
+                            }
+                        })
+                    }).catch(console.error);
+                }
             }
         }
 
@@ -423,8 +480,11 @@ async function handleAssignSocio(req, res, db) {
 
 // --- SUB-HANDLER: INVITE ADMIN ---
 async function handleInviteAdmin(req, res, db) {
-    const { email, role, invitedBy } = req.body;
-    if (!email || !role) return res.status(400).json({ ok: false, error: "Missing email or role" });
+    const { email, role, invitedBy } = req.body || {};
+    const cleanEmail = String(email || '').toLowerCase().trim();
+    const cleanRole = String(role || '').toLowerCase().trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) return res.status(400).json({ ok: false, error: "Invalid email" });
+    if (cleanRole !== 'admin' && cleanRole !== 'editor') return res.status(400).json({ ok: false, error: "Invalid role" });
 
     try {
         const configSnap = await db.collection('config').doc('general').get();
@@ -432,46 +492,54 @@ async function handleInviteAdmin(req, res, db) {
 
         let user;
         try {
-            user = await admin.auth().getUserByEmail(email);
+            user = await admin.auth().getUserByEmail(cleanEmail);
         } catch (e) {
             if (e.code === 'auth/user-not-found') {
-                user = await admin.auth().createUser({ email, emailVerified: true });
+                user = await admin.auth().createUser({ email: cleanEmail, emailVerified: true });
             } else throw e;
         }
 
-        const baseUrl = req.headers.origin || process.env.PWA_URL || `https://${req.headers.host}`;
-        const actionCodeSettings = { url: baseUrl + '/admin/login' };
-        const actionLink = await admin.auth().generatePasswordResetLink(email, actionCodeSettings);
+        const baseUrl = (process.env.PWA_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : (req.headers.host ? `https://${req.headers.host}` : ''))).replace(/\/+$/, '');
+        const actionCodeSettings = { url: `${baseUrl}/admin/login` };
+        const actionLink = await admin.auth().generatePasswordResetLink(cleanEmail, actionCodeSettings);
+        const inviter = req._callerEmail || invitedBy || 'admin';
 
         await db.collection('admins').doc(user.uid).set({
-            email, role, invitedBy: invitedBy || 'system', status: 'active',
+            email: cleanEmail, role: cleanRole, invitedBy: inviter, status: 'active', active: true,
             createdAt: new Date(), uid: user.uid
         }, { merge: true });
 
+        const primaryColor = safeColor(config.primaryColor, '#2563eb');
+        const safeLogo = safeUrl(config.logoUrl);
+        const safeSiteName = escapeHtml(config.siteName || 'Club de Fidelidad');
+        const safeInviter = escapeHtml(inviter);
+        const safeRoleUpper = escapeHtml(cleanRole.toUpperCase());
+        const safeActionLink = escapeHtml(actionLink);
+
         const html = `
       <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px; overflow: hidden;">
-        <div style="background-color: ${config.primaryColor || '#2563eb'}; padding: 30px; text-align: center; color: white;">
-          ${config.logoUrl ? `<img src="${config.logoUrl}" style="height: 60px; margin-bottom: 10px;" />` : ''}
+        <div style="background-color: ${primaryColor}; padding: 30px; text-align: center; color: white;">
+          ${safeLogo ? `<img src="${escapeHtml(safeLogo)}" style="height: 60px; margin-bottom: 10px;" />` : ''}
           <h1 style="margin: 0; font-size: 24px;">¡Bienvenido al Equipo!</h1>
         </div>
         <div style="padding: 30px; line-height: 1.6; color: #333;">
           <p>Hola,</p>
-          <p>Has sido invitado por <b>${invitedBy || 'un administrador'}</b> para administrar el panel de <b>${config.siteName}</b> con el rol de <b>${role.toUpperCase()}</b>.</p>
+          <p>Has sido invitado por <b>${safeInviter}</b> para administrar el panel de <b>${safeSiteName}</b> con el rol de <b>${safeRoleUpper}</b>.</p>
           <p>Para comenzar a trabajar, por favor haz clic en el siguiente botón para crear tu contraseña de acceso:</p>
           <div style="text-align: center; margin: 30px 0;">
-            <a href="${actionLink}" style="background-color: ${config.primaryColor || '#2563eb'}; color: white; padding: 14px 28px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">Activar mi Cuenta</a>
+            <a href="${safeActionLink}" style="background-color: ${primaryColor}; color: white; padding: 14px 28px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">Activar mi Cuenta</a>
           </div>
-          <p style="font-size: 12px; color: #666;">Si el botón no funciona, copia y pega este link en tu navegador:<br/>${actionLink}</p>
+          <p style="font-size: 12px; color: #666;">Si el botón no funciona, copia y pega este link en tu navegador:<br/>${safeActionLink}</p>
           <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
-          <p style="font-size: 12px; color: #999; text-align: center;">Este es un mensaje automático de ${config.siteName}.</p>
+          <p style="font-size: 12px; color: #999; text-align: center;">Este es un mensaje automático de ${safeSiteName}.</p>
         </div>
       </div>
     `;
 
         await transporter.sendMail({
-            from: `"${config.siteName}" <${process.env.SMTP_USER}>`,
-            to: email,
-            subject: `Invitación de Administración - ${config.siteName}`,
+            from: `"${config.siteName || 'Club de Fidelidad'}" <${process.env.SMTP_USER}>`,
+            to: cleanEmail,
+            subject: `Invitación de Administración - ${config.siteName || 'Club de Fidelidad'}`,
             html: html
         });
 
@@ -479,9 +547,9 @@ async function handleInviteAdmin(req, res, db) {
             timestamp: admin.firestore.FieldValue.serverTimestamp(),
             type: 'admin_mgmt',
             status: 'success',
-            summary: `Nueva invitación: ${email} (${role})`,
-            details: [{ action: 'admin_invited', status: 'success', info: `Invitado por: ${invitedBy}, Rol: ${role}` }],
-            executor: invitedBy || 'admin'
+            summary: `Nueva invitación: ${cleanEmail} (${cleanRole})`,
+            details: [{ action: 'admin_invited', status: 'success', info: `Invitado por: ${inviter}, Rol: ${cleanRole}` }],
+            executor: inviter
         });
 
         return res.status(200).json({ ok: true, message: 'Invitación enviada' });
@@ -491,28 +559,196 @@ async function handleInviteAdmin(req, res, db) {
     }
 }
 
-export default async function handler(req, res) {
+// --- SUB-HANDLER: CHECK REGISTRATION UNIQUENESS & REFERRAL CODE (PRE-AUTH SAFE) ---
+async function handleCheckRegistration(req, res, db) {
+    if (!checkUsersRateLimit(`check_reg_${getClientIp(req)}`, 25, 60_000)) {
+        return res.status(429).json({ ok: false, error: "Demasiadas consultas. Esperá un minuto." });
+    }
+
+    const { phone, dni, refCode } = req.body || {};
+    const cleanPhone = String(phone || '').replace(/\D/g, '');
+    const cleanDni = String(dni || '').replace(/\D/g, '') || String(dni || '').trim();
+    const cleanRef = String(refCode || '').trim().toUpperCase();
+
+    try {
+        let phoneExists = false;
+        if (cleanPhone.length >= 6) {
+            const [s1, s2, s3] = await Promise.all([
+                db.collection('users').where('phone_raw', '==', cleanPhone).limit(1).get(),
+                db.collection('users').where('phone', '==', `+549${cleanPhone}`).limit(1).get(),
+                db.collection('users').where('phone', '==', cleanPhone).limit(1).get()
+            ]);
+            phoneExists = !s1.empty || !s2.empty || !s3.empty;
+        }
+
+        let dniExists = false;
+        if (cleanDni.length >= 6) {
+            const dSnap = await db.collection('users').where('dni', '==', cleanDni).limit(1).get();
+            dniExists = !dSnap.empty;
+        }
+
+        let inviterUid = null;
+        if (cleanRef) {
+            const rSnap = await db.collection('users').where('referralCode', '==', cleanRef).limit(1).get();
+            if (!rSnap.empty) {
+                inviterUid = rSnap.docs[0].id;
+            }
+        }
+
+        return res.status(200).json({ ok: true, phoneExists, dniExists, inviterUid });
+    } catch (error) {
+        console.error('Error in check-registration:', error);
+        return res.status(500).json({ ok: false, error: "Error validando datos de registro" });
+    }
+}
+
+// --- SUB-HANDLER: ACTIVATE LEGACY ACCOUNT (PRE-AUTH SAFE, WITHOUT CLIENT ENUMERATION) ---
+async function handleActivateLegacy(req, res, app, db) {
+    if (!checkUsersRateLimit(`legacy_${getClientIp(req)}`, 10, 60_000)) {
+        return res.status(429).json({ ok: false, error: "Demasiados intentos. Esperá un minuto." });
+    }
+
+    const { email, dni } = req.body || {};
+    const cleanEmail = String(email || '').toLowerCase().trim();
+    const rawPass = String(dni || '').trim();
+    const passDigits = rawPass.replace(/\D/g, '');
+
+    if (!cleanEmail || !cleanEmail.includes('@') || rawPass.length < 4) {
+        return res.status(401).json({ ok: false, error: "Credenciales inválidas" });
+    }
+
+    try {
+        // Si ya existe cuenta Firebase Auth, no activar ni sobreescribir contraseña
+        let alreadyInAuth = false;
+        try {
+            await app.auth().getUserByEmail(cleanEmail);
+            alreadyInAuth = true;
+        } catch (err) {
+            if (err.code !== 'auth/user-not-found') throw err;
+        }
+        if (alreadyInAuth) {
+            return res.status(401).json({ ok: false, error: "Credenciales inválidas" });
+        }
+
+        const userQuery = await db.collection('users').where('email', '==', cleanEmail).limit(1).get();
+        if (userQuery.empty) {
+            return res.status(401).json({ ok: false, error: "Credenciales inválidas" });
+        }
+
+        const legacyDoc = userQuery.docs[0];
+        const userData = legacyDoc.data() || {};
+        const role = String(userData.role || 'client').toLowerCase().trim();
+        if (role === 'admin' || role === 'editor') {
+            return res.status(401).json({ ok: false, error: "Credenciales inválidas" });
+        }
+
+        const storedDni = String(userData.dni || '').trim();
+        const storedDniDigits = storedDni.replace(/\D/g, '');
+        const dniMatches = Boolean(
+            (storedDni && timingSafeEqualStr(rawPass, storedDni)) ||
+            (storedDniDigits.length >= 4 && passDigits.length >= 4 && timingSafeEqualStr(passDigits, storedDniDigits))
+        );
+
+        if (!dniMatches) {
+            return res.status(401).json({ ok: false, error: "Credenciales inválidas" });
+        }
+
+        const authUser = await app.auth().createUser({
+            email: cleanEmail,
+            password: rawPass,
+            displayName: userData.name || userData.nombre || ''
+        });
+
+        if (legacyDoc.id !== authUser.uid) {
+            const targetRef = db.collection('users').doc(authUser.uid);
+            await targetRef.set({
+                ...userData,
+                authUID: authUser.uid,
+                uid: authUser.uid,
+                migratedFrom: legacyDoc.id,
+                updatedAt: admin.firestore.FieldValue.serverTimestamp()
+            });
+
+            const subs = await legacyDoc.ref.listCollections();
+            for (const sub of subs) {
+                const subSnap = await sub.get();
+                if (!subSnap.empty) {
+                    let batch = db.batch();
+                    let count = 0;
+                    for (const sDoc of subSnap.docs) {
+                        batch.set(targetRef.collection(sub.id).doc(sDoc.id), sDoc.data());
+                        batch.delete(sDoc.ref);
+                        count += 2;
+                        if (count >= 400) {
+                            await batch.commit();
+                            batch = db.batch();
+                            count = 0;
+                        }
+                    }
+                    if (count > 0) await batch.commit();
+                }
+            }
+            await legacyDoc.ref.delete();
+        } else {
+            await legacyDoc.ref.update({
+                authUID: authUser.uid,
+                uid: authUser.uid,
+                updatedAt: admin.firestore.FieldValue.serverTimestamp()
+            });
+        }
+
+        await db.collection('audit_logs').add({
+            timestamp: admin.firestore.FieldValue.serverTimestamp(),
+            type: 'legacy_activation',
+            status: 'success',
+            summary: `Cuenta legacy activada: ${cleanEmail}`,
+            details: [{ userId: authUser.uid, migratedFrom: legacyDoc.id }],
+            executor: cleanEmail
+        });
+
+        return res.status(200).json({ ok: true });
+    } catch (error) {
+        console.error('Error in activate-legacy:', error);
+        return res.status(500).json({ ok: false, error: "Error activando cuenta" });
+    }
+}
+
+export default async function handler(req, res, deps = {}) {
     applyStrictCors(req, res, "POST, OPTIONS");
     if (req.method === "OPTIONS") return res.status(204).end();
+    if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method Not Allowed" });
+
     const action = req.query?.action || req.body?.action || 'create';
-    const app = initFirebaseAdmin();
-    const db = app.firestore();
+    const app = deps.app || initFirebaseAdmin();
+    const db = deps.db || app.firestore();
+    const authService = deps.auth || app.auth();
+
+    if (action === 'check-registration') return handleCheckRegistration(req, res, db);
+    if (action === 'activate-legacy') return handleActivateLegacy(req, res, app, db);
 
     // Auth check: validar rol Admin/Editor real o API_SECRET_KEY (permitiendo solo auto-acciones seguras del dueño)
-    const SECRET = (process.env.API_SECRET_KEY || "").trim();
+    const SECRET = (deps.apiSecretKey !== undefined ? deps.apiSecretKey : process.env.API_SECRET_KEY || "").trim();
     const receivedKey = extractApiKeyHeader(req);
     const bearer = extractBearerToken(req);
 
     let authorized = isValidApiSecret(receivedKey, SECRET) || isValidApiSecret(bearer, SECRET);
+    req._isAdminOrApi = authorized;
+    req._callerIsAdmin = authorized;
+    req._callerEmail = authorized ? 'api' : '';
+
     if (!authorized && bearer) {
-        const caller = await resolveAuthenticatedCaller(db, app.auth(), req, { allowedRoles: ["admin", "editor"] });
+        const caller = await resolveAuthenticatedCaller(db, authService, req, { allowedRoles: ["admin", "editor"] });
         if (caller.isAdminOrEditor) {
+            req._isAdminOrApi = true;
+            req._callerIsAdmin = Boolean(caller.isAdmin);
+            req._callerEmail = caller.email || caller.uid || 'admin';
             if (action === 'invite-admin') {
                 authorized = caller.isAdmin;
             } else {
                 authorized = true;
             }
         } else if (caller.ok && caller.uid) {
+            req._callerEmail = caller.email || caller.uid;
             if (action === 'assign-socio' && String(req.body?.docId || '') === caller.uid) {
                 authorized = true;
             } else if (action === 'delete' && req.body?.docId) {

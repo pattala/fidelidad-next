@@ -30,4 +30,12 @@ setPersistence(auth, browserLocalPersistence)
 export const db = getFirestore(app);
 export const messaging = typeof window !== "undefined" ? getMessaging(app) : null;
 
+export async function getAuthHeaders(extra: Record<string, string> = {}): Promise<Record<string, string>> {
+    const token = await auth.currentUser?.getIdToken().catch(() => '');
+    return {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...extra,
+    };
+}
+
 export default app;

@@ -2,7 +2,7 @@
 // Endpoint genérico para registrar eventos de auditoría desde el frontend.
 
 import admin from "firebase-admin";
-import { applyStrictCors, extractApiKeyHeader, isValidApiSecret, resolveAuthenticatedCaller } from "../utils/authUtils.js";
+import { applyStrictCors, extractApiKeyHeader, extractBearerToken, isValidApiSecret, resolveAuthenticatedCaller } from "../utils/authUtils.js";
 import { pruneOperationalAuditLogs } from "../utils/auditUtils.js";
 
 // ---------- Inicialización Firebase Admin ----------
@@ -35,16 +35,20 @@ export default async function handler(req, res) {
         const SECRET = (process.env.API_SECRET_KEY || "").trim();
         const apiKey = extractApiKeyHeader(req);
 
-        let authorized = isValidApiSecret(apiKey, SECRET);
+        let authorized = isValidApiSecret(apiKey, SECRET) || isValidApiSecret(extractBearerToken(req), SECRET);
+        let verifiedExecutor = "system";
         if (!authorized) {
             const caller = await resolveAuthenticatedCaller(db, admin.auth(), req, { allowedRoles: ["admin", "editor"] });
             authorized = caller.isAdminOrEditor;
+            if (authorized) {
+                verifiedExecutor = caller.email || caller.uid || caller.role || "admin";
+            }
         }
         if (!authorized) {
             return res.status(401).json({ ok: false, error: "Unauthorized" });
         }
 
-        const { type, status, summary, details, executor = "admin" } = req.body || {};
+        const { type, status, summary, details } = req.body || {};
 
         if (!type || !summary) {
             return res.status(400).json({ ok: false, error: "Missing type or summary" });
@@ -56,7 +60,7 @@ export default async function handler(req, res) {
             status: status || "success",
             summary,
             details: details || [],
-            executor
+            executor: verifiedExecutor
         });
 
         await pruneOperationalAuditLogs(db, { maxTotal: 1000, deleteBatchSize: 100 });

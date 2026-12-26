@@ -22,19 +22,18 @@ export const ClientReferralsPage = () => {
                 const data = snap.data();
                 setUserData(data);
 
-                // AUTO-GENERACIÓN para socios antiguos
+                // AUTO-GENERACIÓN para socios antiguos (solo codigo de referido; estadisticas las administra el servidor)
                 if (!data.referralCode) {
                     const namePart = (data.name || data.nombre || 'SOCIO').split(' ')[0].toUpperCase();
                     const newCode = `${namePart}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
                     await updateDoc(doc(db, 'users', user.uid), {
-                        referralCode: newCode,
-                        referralStats: data.referralStats || { count: 0, pointsEarned: 0 }
+                        referralCode: newCode
                     });
                 }
             }
         });
 
-        // Contar referidos que califican para el desafío actual
+        // Contar referidos que califican para el desafío actual desde points_history propio
         const challenge = config?.referrals?.challenge;
         let unsubChallenge = () => { };
 
@@ -44,14 +43,18 @@ export const ClientReferralsPage = () => {
             endDate.setHours(23, 59, 59, 999);
 
             const q = query(
-                collection(db, 'users'),
-                where('referrerUid', '==', user.uid),
-                where('createdAt', '>=', startDate),
-                where('createdAt', '<=', endDate)
+                collection(db, 'users', user.uid, 'points_history'),
+                where('reason', '==', 'referral_bonus')
             );
 
             unsubChallenge = onSnapshot(q, (snap) => {
-                setChallengeCount(snap.size);
+                const count = snap.docs.filter((d) => {
+                    const docData = d.data();
+                    const rawDate = docData.date || docData.createdAt;
+                    const dt = rawDate?.toDate ? rawDate.toDate() : (rawDate ? new Date(rawDate) : null);
+                    return dt && !Number.isNaN(dt.getTime()) && dt >= startDate && dt <= endDate;
+                }).length;
+                setChallengeCount(count);
             });
         }
 

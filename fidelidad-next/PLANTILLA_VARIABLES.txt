@@ -4,10 +4,10 @@
 VITE_APP_NAME=NOMBRE_DEL_CLIENTE
 VITE_APP_SHORT_NAME=NOMBRE_CORTO
 
-# --- Seguridad ---
-VITE_API_KEY=tu_api_key_aqui                  
-API_SECRET_KEY=tu_secret_key_aqui           
-VITE_MASTER_LOGIN_KEY=Felipe01                # Clave maestra universal (Opcional, defecto: Felipe01)
+# --- Seguridad (SOLO servidor - NO exponer en VITE_*) ---
+API_SECRET_KEY=tu_secret_key_aqui
+CRON_SECRET=tu_cron_secret_aqui
+STRICT_QSTASH_AUTH=true
 VITE_ENABLE_PET_MODULE=false                  # Activa módulo de Mascotas (Opcional, defecto: false)
 
 # --- Correo (Gmail) ---

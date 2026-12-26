@@ -1,5 +1,5 @@
 import { collection, doc, getDocs, addDoc, updateDoc, deleteDoc, query, orderBy } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { db, getAuthHeaders } from '../lib/firebase';
 import { AuditService } from './auditService';
 import { TimeService } from './timeService';
 
@@ -252,12 +252,9 @@ export const CampaignService = {
 
     async runEngine(trigger: string = 'manual', ignoreDeduplication: boolean = false) {
         try {
-            const response = await fetch(`/api/engine-campaigns?trigger=${trigger}&ignoreDeduplication=${ignoreDeduplication}`, {
+            const response = await fetch(`/api/engine-campaigns?trigger=${encodeURIComponent(trigger)}&ignoreDeduplication=${ignoreDeduplication}`, {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'x-api-key': (import.meta as any).env.VITE_API_KEY || ''
-                }
+                headers: await getAuthHeaders({ 'Content-Type': 'application/json' })
             });
             if (!response.ok) throw new Error('Error al ejecutar el motor');
             return await response.json();

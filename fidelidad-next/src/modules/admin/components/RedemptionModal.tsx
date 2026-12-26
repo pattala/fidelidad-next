@@ -3,7 +3,7 @@ import { X, Gift, CheckCircle } from 'lucide-react';
 import { PrizeService } from '../../../services/prizeService';
 import type { Prize } from '../../../types';
 import { collection, addDoc, updateDoc, doc, increment, arrayUnion, query, where, orderBy, getDocs, writeBatch, serverTimestamp } from 'firebase/firestore';
-import { db, auth } from '../../../lib/firebase';
+import { db, auth, getAuthHeaders } from '../../../lib/firebase';
 import { NotificationService } from '../../../services/notificationService';
 import { TimeService } from '../../../services/timeService';
 import { ExpirationService } from '../../../services/expirationService';
@@ -53,15 +53,9 @@ export const RedemptionModal = ({ client, onClose, onRedeemSuccess }: Redemption
 
         setLoading(true);
         try {
-            const token = await auth.currentUser?.getIdToken();
             const res = await fetch('/api/redeem-prize', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'x-api-key': import.meta.env.VITE_API_KEY || '',
-                    'Authorization': `Bearer ${token}`,
-                    'x-executor-role': (auth.currentUser as any)?.reloadUserInfo?.customAttributes?.includes('editor') ? 'editor' : 'admin'
-                },
+                headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({
                     uid: client.id,
                     prizeId: selectedPrize.id

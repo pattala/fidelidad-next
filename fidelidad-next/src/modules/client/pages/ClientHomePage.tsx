@@ -711,11 +711,7 @@ export const ClientHomePage = () => {
     useEffect(() => {
         if (userData && user?.uid && config && !birthdayChecked) {
             setBirthdayChecked(true);
-            const runCheck = async () => {
-                const { BirthdayService } = await import('../../../services/birthdayService');
-                await BirthdayService.checkAndProcessBirthday(user.uid, userData, config);
-            };
-            runCheck();
+            // Cumpleaños y acreditación automática se procesan exclusivamente en el servidor (/api/engine-daily).
         }
     }, [user?.uid, !!userData, !!config, birthdayChecked]);
 
@@ -766,17 +762,6 @@ export const ClientHomePage = () => {
 
             setCampaigns(activeToday);
         });
-
-        if (user?.uid) {
-            // Check and process expirations silently on load
-            import('../../../services/expirationService').then(({ ExpirationService }) => {
-                ExpirationService.processExpirations(user.uid).then((expiredAmount) => {
-                    if (expiredAmount && expiredAmount > 0) {
-                        toast(`Se han vencido ${expiredAmount} puntos antiguos.`, { icon: 'info' });
-                    }
-                });
-            });
-        }
 
         return () => unsubscribe();
     }, [user?.uid, currentTimeStore]);

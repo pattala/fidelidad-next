@@ -3,7 +3,7 @@
 import { precacheAndRoute, cleanupOutdatedCaches } from 'workbox-precaching';
 import { clientsClaim } from 'workbox-core';
 import { registerRoute } from 'workbox-routing';
-import { NetworkFirst, CacheFirst, StaleWhileRevalidate } from 'workbox-strategies';
+import { CacheFirst } from 'workbox-strategies';
 import { ExpirationPlugin } from 'workbox-expiration';
 
 declare let self: ServiceWorkerGlobalScope;
@@ -105,19 +105,11 @@ self.addEventListener('notificationclick', (event) => {
     );
 });
 
-// 5. Caching Strategies for API/Assets
+// 5. Caching Strategies for Static Assets (API responses are never cached for security)
 registerRoute(
     ({ request }) => request.destination === 'image',
     new CacheFirst({
         cacheName: 'images',
         plugins: [new ExpirationPlugin({ maxEntries: 50, maxAgeSeconds: 30 * 24 * 60 * 60 })],
-    })
-);
-
-registerRoute(
-    ({ url }) => url.origin === self.location.origin && url.pathname.startsWith('/api/'),
-    new NetworkFirst({
-        cacheName: 'api-responses',
-        plugins: [new ExpirationPlugin({ maxEntries: 10, maxAgeSeconds: 60 * 60 })],
     })
 );

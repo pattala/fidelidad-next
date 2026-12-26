@@ -41,6 +41,19 @@ let globalMysteryBoxConfig = null;
 
 const getIdentifier = (item) => item?.socioNumber || item?.phone || item?.telefono || item?.dni || item?.userId || 'unknown';
 
+const _cfEscapeHtml = (val) => String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+const _cfSafeUrl = (raw) => {
+    const val = String(raw || '').trim();
+    if (!val) return '';
+    return (/^https?:\/\//i.test(val) || (val.startsWith('/') && !val.startsWith('//'))) ? val : '';
+};
+
 // SHADOW DOM HELPER
 
 function getOrCreateShadowRoot() {
@@ -395,13 +408,13 @@ chrome.storage.local.get(['appName', 'apiUrl', 'apiKey', 'dismissedAlerts'], (re
                         <div style="flex:1;">
                             <div style="display:flex; align-items:center; gap:6px;">
                                 <span style="font-size:14px;">🎁</span>
-                                <span style="font-weight:900; font-size:12px; color:#1f2937;">${b.userName || 'Socio'}</span>
+                                <span style="font-weight:900; font-size:12px; color:#1f2937;">${_cfEscapeHtml(b.userName || 'Socio')}</span>
                             </div>
                             <div style="font-size:10px; color:#6b7280; margin-top:4px;">
-                                ${b.socioNumber ? 'Socio: ' + b.socioNumber + ' | ' : ''} Tel: ${b.phone || '-'}
+                                ${b.socioNumber ? 'Socio: ' + _cfEscapeHtml(b.socioNumber) + ' | ' : ''} Tel: ${_cfEscapeHtml(b.phone || '-')}
                             </div>
                             <div style="font-size:10px; color:#9a3412; margin-top:2px; font-weight:bold;">
-                                Monto: ${b.amount || 0}
+                                Monto: ${_cfEscapeHtml(b.amount || 0)}
                             </div>
                             <div style="font-size:9px; opacity:0.8; margin-top:4px; font-weight:700;">
                                 🕒 ${(() => {
@@ -411,10 +424,10 @@ chrome.storage.local.get(['appName', 'apiUrl', 'apiKey', 'dismissedAlerts'], (re
                             </div>
                         </div>
                         <div style="display:flex; gap:4px;">
-                            ${b.phone ? `<button class="cf-action-btn cf-action-whatsapp" data-id="${b.alertId}" data-type="${b.type}" data-phone="${b.phone}" data-name="${b.userName || 'Socio'}" data-extra="${b.id}" style="background:#22c55e; color:white; border:none; padding:6px 10px; border-radius:6px; cursor:pointer; font-weight:bold; font-size:10px;">
+                            ${b.phone ? `<button class="cf-action-btn cf-action-whatsapp" data-id="${_cfEscapeHtml(b.alertId)}" data-type="${_cfEscapeHtml(b.type)}" data-phone="${_cfEscapeHtml(b.phone)}" data-name="${_cfEscapeHtml(b.userName || 'Socio')}" data-extra="${_cfEscapeHtml(b.id)}" style="background:#22c55e; color:white; border:none; padding:6px 10px; border-radius:6px; cursor:pointer; font-weight:bold; font-size:10px;">
                                 WA
                             </button>` : ''}
-                            <button class="cf-action-btn cf-action-dismiss" data-id="${b.alertId}" data-type="${b.type}" style="background:#e5e7eb; color:#374151; border:none; padding:6px 10px; border-radius:6px; cursor:pointer; font-weight:bold; font-size:10px;">
+                            <button class="cf-action-btn cf-action-dismiss" data-id="${_cfEscapeHtml(b.alertId)}" data-type="${_cfEscapeHtml(b.type)}" style="background:#e5e7eb; color:#374151; border:none; padding:6px 10px; border-radius:6px; cursor:pointer; font-weight:bold; font-size:10px;">
                                 OK
                             </button>
                         </div>
@@ -600,16 +613,18 @@ chrome.storage.local.get(['appName', 'apiUrl', 'apiKey', 'dismissedAlerts'], (re
         // FORZAR: Siempre mostrar el botón si hay teléfono, para permitir el envío manual
         const showWaBtn = !!(item.phone || item.telefono);
 
+        const safeId = _cfEscapeHtml(id);
+        const safeCampId = _cfEscapeHtml(item.campId || item.id);
         return `<div class="cf-v35-card" style="${mode === 'processed' ? 'opacity:0.8; filter:grayscale(0.5);' : ''}">
             <div style="display:flex; justify-content:space-between; align-items:start;">
                 <div style="flex:1;">
                     <div style="font-weight:800; font-size:14px; display:flex; align-items:center; gap:6px;">
-                        ${type === 'campaign' ? 'Campaña Activa' : item.name} 
-                        ${type !== 'campaign' ? `<span style="font-size:9px; opacity:0.4;">#${item.socioNumber || 'S/N'}</span>` : ''} 
+                        ${type === 'campaign' ? 'Campaña Activa' : _cfEscapeHtml(item.name)} 
+                        ${type !== 'campaign' ? `<span style="font-size:9px; opacity:0.4;">#${_cfEscapeHtml(item.socioNumber || 'S/N')}</span>` : ''} 
                         ${statusIcon}
                     </div>
                     <div style="font-size:10px; opacity:0.6; margin-top:2px;">
-                        ${type === 'campaign' ? `📢 ${item.name}` : type === 'pet' ? `🐾 ${item.petName}` : type === 'expiration' ? `⏳ ${item.points} pts` : type === 'redemption' ? `🎁 ${item.prizeName}` : type === 'pointsAssignment' ? `💰 +${item.points} pts` : '🎂 Cumpleaños'}
+                        ${type === 'campaign' ? `📢 ${_cfEscapeHtml(item.name)}` : type === 'pet' ? `🐾 ${_cfEscapeHtml(item.petName)}` : type === 'expiration' ? `⏳ ${_cfEscapeHtml(item.points)} pts` : type === 'redemption' ? `🎁 ${_cfEscapeHtml(item.prizeName)}` : type === 'pointsAssignment' ? `💰 +${_cfEscapeHtml(item.points)} pts` : '🎂 Cumpleaños'}
                         <div style="font-size:9px; opacity:0.8; margin-top:4px; font-weight:700;">
                             🕒 ${(() => {
                                 const d = new Date(item.timestamp || item.createdAt || Date.now());
@@ -618,17 +633,17 @@ chrome.storage.local.get(['appName', 'apiUrl', 'apiKey', 'dismissedAlerts'], (re
                         </div>
                     </div>
                 </div>
-                ${mode === 'pending' ? `<button class="cf-v35-card-close" data-id="${id}">×</button>` : `<button class="cf-v35-card-delete" data-id="${id}" style="background:none; border:none; color:white; opacity:0.4; cursor:pointer;" title="Restaurar a Pendientes">🔄</button>`}
+                ${mode === 'pending' ? `<button class="cf-v35-card-close" data-id="${safeId}">×</button>` : `<button class="cf-v35-card-delete" data-id="${safeId}" style="background:none; border:none; color:white; opacity:0.4; cursor:pointer;" title="Restaurar a Pendientes">🔄</button>`}
             </div>
             ${type === 'campaign' ? (!item.channels || item.channels.includes('whatsapp') ? `
             <div style="margin-top:10px;">
-                <button class="cf-v35-btn-wa" data-id="${id}" data-campid="${item.campId || item.id}" data-type="campaign" style="${mode === 'processed' ? 'background:rgba(255,255,255,0.1);' : ''}">
+                <button class="cf-v35-btn-wa" data-id="${safeId}" data-campid="${safeCampId}" data-type="campaign" style="${mode === 'processed' ? 'background:rgba(255,255,255,0.1);' : ''}">
                     ${mode === 'pending' ? '📥 DESCARGAR CSV' : '📥 VOLVER A DESCARGAR'}
                 </button>
             </div>
             ` : '') : showWaBtn ? `
             <div style="margin-top:10px;">
-                <button class="cf-v35-btn-wa" data-id="${id}" data-type="${type === 'pet' ? 'petAlerts' : type === 'redemption' ? 'redemptions' : type === 'pointsAssignment' ? 'pointsAssignments' : type + 's'}" data-phone="${item.phone}" data-name="${item.name}" data-socio="${type === 'redemption' ? (item.redemptionCode || '') : (item.socioNumber || '')}" data-extra="${type === 'pet' ? item.petName : type === 'redemption' ? item.prizeName : item.points || ''}" data-date="${item.nextExpirationDate || ''}" style="${mode === 'processed' ? 'background:rgba(255,255,255,0.1);' : ''}">
+                <button class="cf-v35-btn-wa" data-id="${safeId}" data-type="${type === 'pet' ? 'petAlerts' : type === 'redemption' ? 'redemptions' : type === 'pointsAssignment' ? 'pointsAssignments' : type + 's'}" data-phone="${_cfEscapeHtml(item.phone)}" data-name="${_cfEscapeHtml(item.name)}" data-socio="${_cfEscapeHtml(type === 'redemption' ? (item.redemptionCode || '') : (item.socioNumber || ''))}" data-extra="${_cfEscapeHtml(type === 'pet' ? item.petName : type === 'redemption' ? item.prizeName : item.points || '')}" data-date="${_cfEscapeHtml(item.nextExpirationDate || '')}" style="${mode === 'processed' ? 'background:rgba(255,255,255,0.1);' : ''}">
                     ${mode === 'pending' ? '📳 Enviar WhatsApp' : '🔄 Re-enviar'}
                 </button>
             </div>
@@ -1004,7 +1019,7 @@ function showFidelidadPanel() {
     panel.innerHTML = `
         <div class="fidelidad-header">
             <div class="fidelidad-header-title">
-                <h1 id="cf-main-title">Sumar Puntos <span style="font-size: 10px; color: #e5e7eb; font-weight: normal; margin-left: 8px; opacity: 0.9;">(${config.appName || config.apiUrl || 'Configurando...'})</span></h1>
+                <h1 id="cf-main-title">Sumar Puntos <span style="font-size: 10px; color: #e5e7eb; font-weight: normal; margin-left: 8px; opacity: 0.9;">(${_cfEscapeHtml(config.appName || config.apiUrl || 'Configurando...')})</span></h1>
                 <span id="cf-client-name-header" style="font-size: 10px; opacity: 0.8; display: block;">Seleccione un cliente</span>
             </div>
             <div style="display: flex; gap: 12px; align-items: center;">
@@ -1431,9 +1446,9 @@ function showFidelidadPanel() {
             const item = document.createElement('div');
             item.className = 'fidelidad-result-item';
             item.innerHTML = `
-                <div style="font-weight: 700; color: #111827; pointer-events: none;">${c.name}</div>
+                <div style="font-weight: 700; color: #111827; pointer-events: none;">${_cfEscapeHtml(c.name)}</div>
                 <div class="dni" style="font-size: 11px; color: #6b7280; margin-top: 2px; pointer-events: none;">
-                    DNI: ${c.dni || 'S/D'} | Socio: ${c.socioNumber || 'N/A'}
+                    DNI: ${_cfEscapeHtml(c.dni || 'S/D')} | Socio: ${_cfEscapeHtml(c.socioNumber || 'N/A')}
                 </div>
             `;
             item.onclick = (e) => {
@@ -1443,14 +1458,14 @@ function showFidelidadPanel() {
                 selectedClient = { id: c.id, name: c.name, accumulated_balance: c.accumulated_balance || 0, pets: c.pets || [] };
 
                 // UI Update
-                const ptsBalance = c.accumulated_points ?? (c.points ?? (c.puntos ?? 0));
+                const ptsBalance = Number(c.accumulated_points ?? (c.points ?? (c.puntos ?? 0))) || 0;
                 
                 // Add DNI and Socio number
-                const dniText = c.dni ? `DNI: ${c.dni}` : '';
-                const socioText = (c.socioNumber || c.numeroSocio) ? `Socio N°: ${c.socioNumber || c.numeroSocio}` : '';
+                const dniText = c.dni ? `DNI: ${_cfEscapeHtml(c.dni)}` : '';
+                const socioText = (c.socioNumber || c.numeroSocio) ? `Socio N°: ${_cfEscapeHtml(c.socioNumber || c.numeroSocio)}` : '';
                 const extraInfo = [dniText, socioText].filter(Boolean).join(' | ');
                 
-                clientHeader.innerHTML = `<div style="font-size: 14px; margin-bottom: 3px;">Socio: <strong>${selectedClient.name}</strong> <span style="margin-left: 8px; font-size: 11px; background: #d1fae5; color: #059669; padding: 2px 6px; border-radius: 12px; font-weight: bold; border: 1px solid #34d399;">⭐ ${ptsBalance} pts</span></div>${extraInfo ? `<div style="font-size: 12px; color: #a7f3d0; font-weight: normal;">${extraInfo}</div>` : ''}`;
+                clientHeader.innerHTML = `<div style="font-size: 14px; margin-bottom: 3px;">Socio: <strong>${_cfEscapeHtml(selectedClient.name)}</strong> <span style="margin-left: 8px; font-size: 11px; background: #d1fae5; color: #059669; padding: 2px 6px; border-radius: 12px; font-weight: bold; border: 1px solid #34d399;">⭐ ${ptsBalance} pts</span></div>${extraInfo ? `<div style="font-size: 12px; color: #a7f3d0; font-weight: normal;">${extraInfo}</div>` : ''}`;
                 
                 // Hide search container to save space
                 const searchContainer = document.querySelector('.fidelidad-search-container');
@@ -1506,15 +1521,17 @@ function showFidelidadPanel() {
 
                         let html = '';
                         clientPets.forEach(pet => {
+                            const safePetId = _cfEscapeHtml(pet.id);
+                            const safePetName = _cfEscapeHtml(pet.name || '');
                             const foodText = getPetDateHtml(pet, 'lastPurchaseDate', 'frequencyDays', 30);
                             html += `<label style="display:flex; align-items:center; gap:4px; background:#fff7ed; border:1px solid #fed7aa; padding:4px 8px; border-radius:8px; cursor:pointer; font-size:11px; font-weight:700; color:#9a3412; margin-bottom:4px;">
-                                <input type="checkbox" class="cf-pet-check" value="${pet.id}"> 🐾 Alimento ${pet.name || ''}${foodText}
+                                <input type="checkbox" class="cf-pet-check" value="${safePetId}"> 🐾 Alimento ${safePetName}${foodText}
                             </label>`;
                             
                             if ((pet.type || '').toLowerCase().trim() === 'gato') {
                                 const litterText = getPetDateHtml(pet, 'lastLitterPurchaseDate', 'litterFrequencyDays', 15);
                                 html += `<label style="display:flex; align-items:center; gap:4px; background:#f3f4f6; border:1px solid #d1d5db; padding:4px 8px; border-radius:8px; cursor:pointer; font-size:11px; font-weight:700; color:#374151; margin-bottom:4px;">
-                                    <input type="checkbox" class="cf-litter-check" value="${pet.id}"> 💨 Piedras ${pet.name || ''}${litterText}
+                                    <input type="checkbox" class="cf-litter-check" value="${safePetId}"> 💨 Piedras ${safePetName}${litterText}
                                 </label>`;
                             }
                         });
@@ -1567,18 +1584,19 @@ function showFidelidadPanel() {
                         const rType = isFlash ? (p.flashRewardType || p.rewardType) : p.rewardType;
                         const rValue = isFlash ? (p.flashRewardValue || p.rewardValue) : p.rewardValue;
                         const rText = isFlash ? (p.flashRewardText || p.rewardText || '') : (p.rewardText || '');
-                        const label = rType === 'MULTIPLIER' ? `Multiplicador x${rValue}` : (rType === 'FIXED' ? `Bonus +${rValue} pts` : (rText || 'Promo activa'));
-                        const title = p.title || p.name;
+                        const label = rType === 'MULTIPLIER' ? `Multiplicador x${_cfEscapeHtml(rValue)}` : (rType === 'FIXED' ? `Bonus +${_cfEscapeHtml(rValue)} pts` : _cfEscapeHtml(rText || 'Promo activa'));
+                        const title = _cfEscapeHtml(p.title || p.name);
+                        const safePid = _cfEscapeHtml(p.id);
                         const timeRange = (p.startTime || p.endTime) ?
-                            `<span class="cf-promo-time">⏰ ${p.startTime || '00:00'} a ${p.endTime || '23:59'} hs</span>` : '';
+                            `<span class="cf-promo-time">⏰ ${_cfEscapeHtml(p.startTime || '00:00')} a ${_cfEscapeHtml(p.endTime || '23:59')} hs</span>` : '';
 
                         return `
-                            <label class="cf-promo-item" data-promo-id="${p.id}">
-                                <input type="checkbox" class="cf-promo-check" value="${p.id}" checked>
+                            <label class="cf-promo-item" data-promo-id="${safePid}">
+                                <input type="checkbox" class="cf-promo-check" value="${safePid}" checked>
                                 <div class="cf-promo-info">
                                     <div style="display: flex; align-items: center; gap: 4px;">
                                         <span class="cf-promo-name">${title}</span>
-                                        <div class="cf-promo-status-container" data-id="${p.id}"></div>
+                                        <div class="cf-promo-status-container" data-id="${safePid}"></div>
                                         ${isFlash ? '<span class="cf-promo-status" style="background:#fef3c7; color:#92400e; font-size: 7px; border: 1px solid #f59e0b;">⚡ FLASH</span>' : ''}
                                     </div>
                                     <div style="display: flex; align-items: center; gap: 6px; margin-top: 2px;">
@@ -1766,27 +1784,31 @@ function showFidelidadPanel() {
 
     function renderSuccess(data) {
         const body = document.querySelector('.fidelidad-body');
+        const safeWaSuccess = _cfSafeUrl(data.whatsappLink);
+        const safeMbId = _cfEscapeHtml(data.mysteryBoxId);
+        const safeClientName = _cfEscapeHtml(selectedClient.name);
+        const safePtsAdded = Number(data.pointsAdded) || 0;
         body.innerHTML = `
             <div class="fidelidad-success" style="text-align: center; color: #16a34a; padding: 10px;">
                 <div style="font-size: 40px;">✅</div>
                 <div style="font-weight: bold; font-size: 18px; margin: 5px 0;">¡Puntos Asignados!</div>
-                <div style="font-size: 14px; color: #666; margin-bottom: 15px;">Se sumaron ${data.pointsAdded} puntos a ${selectedClient.name}.</div>
+                <div style="font-size: 14px; color: #666; margin-bottom: 15px;">Se sumaron ${safePtsAdded} puntos a ${safeClientName}.</div>
                 ${(data.mysteryBoxId && data.showMysteryBoxAlert) ? `
                     <div style="margin-top: 20px; padding: 15px; background: #fff7ed; border: 2px dashed #fb923c; border-radius: 16px;">
                         <div style="font-weight: 900; color: #ea580c; font-size: 14px; margin-bottom: 10px; text-transform: uppercase;">🎁 ¡Caja Sorpresa!</div>
                         <p style="font-size: 11px; color: #9a3412; margin-bottom: 10px; line-height: 1.4;">Avísele al cliente que puede escanear el QR para jugar.</p>
-                        <div style="font-size: 18px; color: #fb923c; font-weight: bold; font-family: monospace; background: white; padding: 10px; border-radius: 8px; display: inline-block;">${data.mysteryBoxId}</div>
+                        <div style="font-size: 18px; color: #fb923c; font-weight: bold; font-family: monospace; background: white; padding: 10px; border-radius: 8px; display: inline-block;">${safeMbId}</div>
                     </div>
                 ` : ''}
-                ${data.whatsappLink ? `<a href="${data.whatsappLink}" target="_blank" class="fidelidad-wa-link" id="cf-wa-link-success">RE-ENVIAR WHATSAPP</a>` : ''}
+                ${safeWaSuccess ? `<a href="${_cfEscapeHtml(safeWaSuccess)}" target="_blank" rel="noopener noreferrer" class="fidelidad-wa-link" id="cf-wa-link-success">RE-ENVIAR WHATSAPP</a>` : ''}
                 <button class="fidelidad-button" style="background:#f3f4f6; color:#374151; margin-top:15px; border: 1px solid #d1d5db;" id="cf-final-close">CERRAR</button>
             </div>
         `;
         // Auto-open WhatsApp si hay link (misma lógica que el panel admin)
-        if (data.whatsappLink) {
+        if (safeWaSuccess) {
             setTimeout(() => {
                 const link = document.createElement('a');
-                link.href = data.whatsappLink;
+                link.href = safeWaSuccess;
                 link.target = '_blank';
                 link.rel = 'noopener noreferrer';
                 document.body.appendChild(link);
@@ -1838,17 +1860,23 @@ function showFidelidadPanel() {
                 `;
             }
 
+            const safeImg = _cfSafeUrl(p.image);
+            const safePrizeName = _cfEscapeHtml(p.name);
+            const safePrizeId = _cfEscapeHtml(p.id);
+            const safeMinPurchase = Number(p.minimumPurchaseAmount)?.toLocaleString('es-AR') || 0;
+            const safePtsReq = Number(p.pointsRequired) || 0;
+
             card.innerHTML = `
                 <div style="height: 60px; background: #f9fafb; border-radius: 8px; display: flex; align-items: center; justify-content: center; overflow: hidden;">
-                    ${p.image ? `<img src="${p.image}" style="width: 100%; height: 100%; object-fit: cover;">` : '<span style="font-size: 24px;">\u{1F381}</span>'}
+                    ${safeImg ? `<img src="${_cfEscapeHtml(safeImg)}" style="width: 100%; height: 100%; object-fit: cover;">` : '<span style="font-size: 24px;">\u{1F381}</span>'}
                 </div>
                 <div style="flex: 1;">
-                    <div style="font-size: 11px; font-weight: 800; color: #1f2937; line-height: 1.2; height: 26px; overflow: hidden;">${p.name}</div>
-                    ${p.requiresMinimumPurchase ? `<div style="background: #ffedd5; color: #c2410c; font-size: 8px; font-weight: 900; padding: 2px 4px; border-radius: 4px; margin-top: 2px; display: inline-block; text-transform: uppercase;">🛍️ COMPRA MIN: $${p.minimumPurchaseAmount?.toLocaleString('es-AR') || 0}</div>` : ''}
+                    <div style="font-size: 11px; font-weight: 800; color: #1f2937; line-height: 1.2; height: 26px; overflow: hidden;">${safePrizeName}</div>
+                    ${p.requiresMinimumPurchase ? `<div style="background: #ffedd5; color: #c2410c; font-size: 8px; font-weight: 900; padding: 2px 4px; border-radius: 4px; margin-top: 2px; display: inline-block; text-transform: uppercase;">🛍️ COMPRA MIN: $${safeMinPurchase}</div>` : ''}
                     ${overrideHtml}
-                    <div style="font-size: 12px; font-weight: 900; color: #16a34a; margin-top: 4px;">${p.pointsRequired} pts</div>
+                    <div style="font-size: 12px; font-weight: 900; color: #16a34a; margin-top: 4px;">${safePtsReq} pts</div>
                 </div>
-                <button class="cf-redeem-btn" data-id="${p.id}" style="
+                <button class="cf-redeem-btn" data-id="${safePrizeId}" style="
                     width: 100%; padding: 6px; border-radius: 6px; border: none;
                     color: white; font-size: 10px; font-weight: 800;
                 "></button>
@@ -1943,15 +1971,19 @@ function showFidelidadPanel() {
 
     function renderRedemptionSuccess(data, prize) {
         const body = document.querySelector('.fidelidad-body');
+        const safeWaRedeem = _cfSafeUrl(data.whatsappLink);
+        const safeClientName = _cfEscapeHtml(selectedClient.name);
+        const safePrizeName = _cfEscapeHtml(prize.name);
+        const safeNewBal = Number(data.newBalance) || 0;
         body.innerHTML = `
             <div class="fidelidad-success" style="text-align: center; color: #16a34a; padding: 10px;">
                 <div style="font-size: 40px;">\u{1F381}</div>
                 <div style="font-weight: bold; font-size: 18px; margin: 5px 0;">¡Canje Exitoso!</div>
                 <div style="font-size: 14px; color: #666; margin-bottom: 15px;">
-                    ${selectedClient.name} canjeó <strong>${prize.name}</strong>.<br>
-                    Nuevo saldo: <strong>${data.newBalance} pts</strong>.
+                    ${safeClientName} canjeó <strong>${safePrizeName}</strong>.<br>
+                    Nuevo saldo: <strong>${safeNewBal} pts</strong>.
                 </div>
-                ${data.whatsappLink ? `<a href="${data.whatsappLink}" target="_blank" class="fidelidad-wa-link">ENVIAR WHATSAPP</a>` : ''}
+                ${safeWaRedeem ? `<a href="${_cfEscapeHtml(safeWaRedeem)}" target="_blank" rel="noopener noreferrer" class="fidelidad-wa-link">ENVIAR WHATSAPP</a>` : ''}
                 <button class="fidelidad-button" style="background:#f3f4f6; color:#374151; margin-top:15px; border: 1px solid #d1d5db;" id="cf-final-close">CERRAR</button>
             </div>
         `;

@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { auth, db } from '../../../lib/firebase';
-import { signInWithEmailAndPassword, createUserWithEmailAndPassword } from 'firebase/auth';
-import { collection, query, where, getDocs, setDoc, deleteDoc, doc, onSnapshot, limit } from 'firebase/firestore';
+import { signInWithEmailAndPassword } from 'firebase/auth';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { Mail, Lock, LogIn, ArrowRight, Eye, EyeOff } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { ConfigService } from '../../../services/configService';
@@ -53,73 +53,35 @@ export const ClientLoginPage = () => {
     const handleLogin = async (e: React.FormEvent) => {
         e.preventDefault();
         setLoading(true);
+        const cleanEmail = email.trim().toLowerCase();
         try {
             // 1. Try Standard Login (sin bypass de clave maestra en PWA de clientes)
-            await signInWithEmailAndPassword(auth, email, pass);
-
-            // Trigger Campaign Engine (Silent)
-            fetch('/api/engine-campaigns?trigger=pwa', {
-                method: 'POST',
-                headers: { 'x-api-key': import.meta.env.VITE_API_KEY || '' }
-            }).catch(() => { });
+            await signInWithEmailAndPassword(auth, cleanEmail, pass);
 
             navigate('/');
             toast.success('¡Hola de nuevo!', { icon: '👋', duration: 3000 });
         } catch (err: any) {
             console.error(err);
 
-            // 2. Lazy Registration (If user exists in DB but not in Auth)
+            // 2. Lazy Registration segura vía Backend (si el usuario existe en DB pero aún no en Auth)
             if (err.code === 'auth/user-not-found' || err.code === 'auth/invalid-credential' || err.code === 'auth/invalid-login-credentials') {
                 try {
-                    // Check if exists in Firestore "users" collection (created by Admin)
-                    const q = query(collection(db, 'users'), where('email', '==', email), limit(1));
-                    const snapshot = await getDocs(q);
-
-                    if (!snapshot.empty) {
-                        const userDoc = snapshot.docs[0];
-                        const userData = userDoc.data();
-
-                        // VALIDATION: Password must match DNI for initial setup (or user-set password if we add that later)
-                        if (userData.dni === pass) {
-                            // Create the Auth User for the first time
-                            const userCredential = await createUserWithEmailAndPassword(auth, email, pass);
-                            const newAuthUid = userCredential.user.uid;
-
-                            // MIGRATION: 
-                            // 1. Copy old Firestore data to NEW doc with ID = authUser.uid
-                            await setDoc(doc(db, 'users', newAuthUid), {
-                                ...userData,
-                                // Update ID reference inside if needed, though mostly ID is key.
-                                // Preserving createdAt is good.
-                                migratedFrom: userDoc.id,
-                                lastLoginAt: new Date()
-                            });
-
-                            // 2. Borrar el documento antiguo usando el API para limpieza profunda (evita fantasmas)
-                            const token = await userCredential.user.getIdToken();
-                            await fetch('/api/users?action=delete', {
-                                method: 'POST',
-                                headers: { 
-                                    'Content-Type': 'application/json',
-                                    'Authorization': `Bearer ${token}`,
-                                    'x-api-key': import.meta.env.VITE_API_KEY || ''
-                                },
-                                body: JSON.stringify({ docId: userDoc.id })
-                            });
-
-                            // Trigger Campaign Engine (Silent)
-                            fetch('/api/engine-campaigns?trigger=pwa', {
-                                method: 'POST',
-                                headers: { 'x-api-key': import.meta.env.VITE_API_KEY || '' }
-                            }).catch(() => { });
-
+                    const actRes = await fetch('/api/users?action=activate-legacy', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ email: cleanEmail, dni: pass })
+                    });
+                    if (actRes.ok) {
+                        const actData = await actRes.json().catch(() => null);
+                        if (actData?.ok) {
+                            await signInWithEmailAndPassword(auth, cleanEmail, pass);
                             navigate('/');
                             toast.success('¡Cuenta activada y sincronizada!', { duration: 4000 });
                             return;
                         }
                     }
                 } catch (dbError) {
-                    console.error("Database check failed during migration check:", dbError);
+                    console.error("Legacy activation failed:", dbError);
                 }
             }
 

@@ -15,31 +15,138 @@ service cloud.firestore {
       );
     }
 
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
     // --- ADMINISTRADOR GENERAL ---
     function isAdmin() {
       return isSignedIn() && (
-        isPabloAttala() || 
-        (request.auth.token.email != null && request.auth.token.email.lower() == 'admin@admin.com') ||
-        (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) && 
-         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin')
+        isPabloAttala() ||
+        (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin' &&
+         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('active', true) != false)
       );
     }
 
     function isEditor() {
       return isSignedIn() && (
-        isAdmin() || 
-        (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) && 
-         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'editor')
+        isAdmin() ||
+        (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'editor' &&
+         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('active', true) != false)
       );
+    }
+
+    function canCreateOwnUserProfile(userId) {
+      return isOwner(userId) &&
+        request.resource.data.get('role', 'client') == 'client' &&
+        request.resource.data.get('points', 0) == 0 &&
+        request.resource.data.get('puntos', 0) == 0 &&
+        request.resource.data.get('accumulated_balance', 0) == 0 &&
+        request.resource.data.get('isTestUser', false) == false &&
+        !request.resource.data.keys().hasAny([
+          'rewards_awarded',
+          'lastBirthdayPointsYear',
+          'lastBirthdayGreetingYear',
+          'nextExpirationDate',
+          'nextExpirationAmount',
+          'expirationDetails',
+          'socioNumber',
+          'numeroSocio',
+          'socio_number',
+          'migratedFrom',
+          'fidelidad_points',
+          'fidelidad_socio_number'
+        ]) &&
+        (!('referralStats' in request.resource.data) || (
+          request.resource.data.referralStats.get('count', 0) == 0 &&
+          request.resource.data.referralStats.get('pointsEarned', 0) == 0
+        ));
+    }
+
+    function canUpdateOwnUserProfile(userId) {
+      return isOwner(userId) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'role',
+          'points',
+          'puntos',
+          'accumulated_balance',
+          'isTestUser',
+          'referralStats',
+          'referredBy',
+          'rewards_awarded',
+          'lastBirthdayPointsYear',
+          'lastBirthdayGreetingYear',
+          'nextExpirationDate',
+          'nextExpirationAmount',
+          'expirationDetails',
+          'historialPuntos',
+          'historialCanjes',
+          'socioNumber',
+          'numeroSocio',
+          'socio_number',
+          'authUID',
+          'uid',
+          'email',
+          'migratedFrom',
+          'fidelidad_points',
+          'fidelidad_socio_number',
+          'lastMysteryBoxAt'
+        ]);
     }
 
     // --- REGLAS DE RECURSOS ---
     match /users/{userId} {
-      allow read, update: if isAdmin() || (isSignedIn() && request.auth.uid == userId);
-      allow list: if isAdmin() || (request.query.limit <= 1); 
-      allow create: if isAdmin() || (isSignedIn() && request.auth.uid == userId);
+      allow get: if isEditor() || isOwner(userId);
+      allow list: if isEditor();
+      allow create: if isAdmin() || canCreateOwnUserProfile(userId);
+      allow update: if isAdmin() || canUpdateOwnUserProfile(userId);
       allow delete: if isAdmin();
-      match /{allSubcollections=**} { allow read, write: if isAdmin() || (isSignedIn() && request.auth.uid == userId); }
+
+      match /points_history/{docId} {
+        allow read: if isEditor() || isOwner(userId);
+        allow update: if isAdmin() || (
+          isOwner(userId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hidden']) &&
+          request.resource.data.hidden is bool
+        );
+        allow create, delete: if isAdmin();
+      }
+
+      match /inbox/{docId} {
+        allow read, update, delete: if isAdmin() || isOwner(userId);
+        allow create: if isAdmin();
+      }
+
+      match /notifications/{docId} {
+        allow read, update, delete: if isAdmin() || isOwner(userId);
+        allow create: if isAdmin();
+      }
+
+      match /visit_history/{docId} {
+        allow read, create: if isAdmin() || isOwner(userId);
+        allow update, delete: if isAdmin();
+      }
+
+      match /geo_raw/{docId} {
+        allow read, create: if isAdmin() || isOwner(userId);
+        allow update, delete: if isAdmin();
+      }
+
+      match /tokens/{docId} {
+        allow read, write: if isAdmin() || isOwner(userId);
+      }
+
+      match /transactions/{docId} {
+        allow read: if isEditor() || isOwner(userId);
+        allow write: if isAdmin();
+      }
+
+      match /{subcollection}/{docId} {
+        allow read: if isEditor() || isOwner(userId);
+        allow write: if isAdmin();
+      }
     }
 
     match /config/{document} { allow read: if true; allow write: if isAdmin(); }
@@ -49,14 +156,24 @@ service cloud.firestore {
     match /campanas/{id} { allow read: if true; allow write: if isEditor(); }
     match /redemptions/{id} { allow read, write: if isEditor(); }
     match /audit_logs/{id} { allow read, write: if isAdmin(); }
-    match /admins/{id} { allow read, list: if isSignedIn(); allow write: if isAdmin(); }
+    match /admins/{id} {
+      allow get: if isSignedIn() && (request.auth.uid == id || isAdmin());
+      allow list, write: if isAdmin();
+    }
     match /mystery_box_chances/{id} {
       allow read: if isEditor() || (isSignedIn() && resource.data.clientId == request.auth.uid);
       allow create, update, delete: if isEditor();
     }
-    
-    match /public_geo/{uid} { allow read: if true; match /samples/{id} { allow read: if true; allow create: if isSignedIn() && request.auth.uid == uid; } }
+
+    match /public_geo/{uid} {
+      allow read: if isEditor() || isOwner(uid);
+      match /samples/{id} {
+        allow read: if isEditor() || isOwner(uid);
+        allow create: if isSignedIn() && request.auth.uid == uid;
+      }
+    }
     match /{path=**}/points_history/{id} { allow read: if isAdmin(); }
     match /{path=**}/visit_history/{id} { allow read: if isAdmin(); }
+    match /{document=**} { allow read, write: if false; }
   }
 }

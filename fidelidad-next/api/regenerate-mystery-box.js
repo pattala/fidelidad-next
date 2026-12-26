@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import admin from "firebase-admin";
 import { applyStrictCors, extractApiKeyHeader, extractBearerToken, isValidApiSecret, resolveAuthenticatedCaller } from "../utils/authUtils.js";
 
@@ -40,12 +41,15 @@ export default async function handler(req, res) {
 
     try {
 
-        const { alertId } = req.body; // Puede ser 'mb_123' o 'MBX-123'
-        if (!alertId) {
+        const { alertId } = req.body || {}; // Puede ser 'mb_123' o 'MBX-123'
+        if (!alertId || typeof alertId !== 'string') {
             return res.status(400).json({ ok: false, error: 'Missing alertId' });
         }
 
-        const mbId = alertId.startsWith('mb_') ? alertId.substring(3) : alertId;
+        const mbId = alertId.startsWith('mb_') ? alertId.substring(3).trim() : alertId.trim();
+        if (!/^[a-zA-Z0-9_-]{4,100}$/.test(mbId)) {
+            return res.status(400).json({ ok: false, error: 'Invalid alertId format' });
+        }
 
         const configSnap = await db.collection('config').doc('general').get();
         const config = configSnap.data() || {};
@@ -79,8 +83,8 @@ export default async function handler(req, res) {
                 updatedAt: now
             });
 
-            // Crear el código nuevo
-            const newId = 'MBX-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).substring(2, 6).toUpperCase();
+            // Crear el código nuevo con entropía criptográfica
+            const newId = 'MBX-' + Date.now().toString(36).toUpperCase() + '-' + crypto.randomBytes(4).toString('hex').toUpperCase();
             
             const realNowTime = Date.now();
             const newExpiresAt = new Date(realNowTime + (chanceDeadlineMinutes * 60 * 1000));

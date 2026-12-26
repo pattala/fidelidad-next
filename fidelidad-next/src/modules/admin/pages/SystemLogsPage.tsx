@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { db, auth } from '../../../lib/firebase';
+import { db, auth, getAuthHeaders } from '../../../lib/firebase';
 import { collection, query, orderBy, limit, onSnapshot, Timestamp, getDocs, deleteDoc, doc } from 'firebase/firestore';
 import { Clock, CheckCircle, AlertTriangle, User, MessageCircle, ArrowRight, ChevronDown, ChevronUp, History, Search, Calendar, Filter, Loader2, Play, Settings, Cake, Eraser, Trash2, Activity } from 'lucide-react';
 import { toast } from 'react-hot-toast';
@@ -72,15 +72,9 @@ export const SystemLogsPage = () => {
         setIsRunningExpirations(true);
         const toastId = toast.loading('Ejecutando Motor Unificado...');
         try {
-            const token = await auth.currentUser?.getIdToken();
             const res = await fetch('/api/engine-daily?mode=daily&trigger=dashboard', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'x-api-key': import.meta.env.VITE_API_KEY || '',
-                    'Authorization': `Bearer ${token}`,
-                    'x-executor-role': (auth.currentUser as any)?.reloadUserInfo?.customAttributes?.includes('editor') ? 'editor' : 'admin'
-                },
+                headers: await getAuthHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({
                     simulatedDate: TimeService.now().toISOString(),
                     isManual: true,

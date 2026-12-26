@@ -23,16 +23,26 @@ const DEFAULT_TEMPLATES = {
 function createMailTransporter() {
     return nodemailer.createTransport({
         service: "gmail",
-        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
-        tls: { rejectUnauthorized: false }
+        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
     });
 }
 
+function escapeHtml(str) {
+    return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
 function getAbsoluteUrl(url, baseUrl) {
-    if (!url) return "";
-    if (url.startsWith("http")) return url;
-    const base = (baseUrl || "").replace(/\/$/, "");
-    return `${base}${url.startsWith("/") ? url : `/${url}`}`;
+    const clean = String(url || "").trim();
+    if (!clean) return "";
+    if (/^https?:\/\//i.test(clean)) return clean;
+    if (!clean.startsWith("/") || clean.startsWith("//")) return "";
+    const base = String(baseUrl || "").replace(/\/$/, "");
+    return `${base}${clean}`;
 }
 
 function initFirebaseAdmin() {
@@ -410,11 +420,14 @@ export async function executeCampaignsEngine({
                         const personalizedBody = body
                             .replace(/{nombre}/g, u.name.split(" ")[0])
                             .replace(/{nombre_completo}/g, u.name);
+                        const safeTitle = escapeHtml(title);
+                        const safeBodyHtml = escapeHtml(personalizedBody).replace(/\n/g, "<br/>");
+                        const safeActionHref = (url && url !== "/") ? escapeHtml(getAbsoluteUrl(url, PWA_URL)) : "";
                         const htmlContent = buildHtmlLayout(
                             `<div style="color:#333">
-                                <h2 style="color:#6366f1;margin-top:0">${title}</h2>
-                                <p style="font-size:16px;line-height:1.6">${personalizedBody}</p>
-                                ${url && url !== "/" ? `<p><a href="${PWA_URL}${url}" style="background:#6366f1;color:#fff;padding:10px 20px;border-radius:8px;text-decoration:none;font-weight:bold">Ver Oferta</a></p>` : ""}
+                                <h2 style="color:#6366f1;margin-top:0">${safeTitle}</h2>
+                                <p style="font-size:16px;line-height:1.6">${safeBodyHtml}</p>
+                                ${safeActionHref ? `<p><a href="${safeActionHref}" style="background:#6366f1;color:#fff;padding:10px 20px;border-radius:8px;text-decoration:none;font-weight:bold">Ver Oferta</a></p>` : ""}
                              </div>`,
                             config
                         );
@@ -545,9 +558,9 @@ export default async function handler(req, res) {
     if (req.method === "OPTIONS") return res.status(200).end();
 
     const SECRET = (process.env.API_SECRET_KEY || "").trim();
+    const CRON_SECRET = (process.env.CRON_SECRET || "").trim();
     const apiKey = extractApiKeyHeader(req);
     const bearer = extractBearerToken(req);
-    const cronHeader = req.headers["x-vercel-cron"] || req.headers["X-Vercel-Cron"];
     const upstashSig = req.headers["upstash-signature"] || req.headers["Upstash-Signature"];
 
     const qstashVerify = upstashSig
@@ -557,11 +570,13 @@ export default async function handler(req, res) {
     const app = initFirebaseAdmin();
     const db = app.firestore();
 
+    const hasCronAuth = Boolean(CRON_SECRET && isValidApiSecret(bearer, CRON_SECRET));
+
     let authorized = Boolean(
-        cronHeader ||
         qstashVerify.ok ||
         isValidApiSecret(apiKey, SECRET) ||
-        isValidApiSecret(bearer, SECRET)
+        isValidApiSecret(bearer, SECRET) ||
+        hasCronAuth
     );
 
     if (!authorized && bearer) {

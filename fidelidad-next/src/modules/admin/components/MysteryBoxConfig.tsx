@@ -132,21 +132,35 @@ export const MysteryBoxConfig = ({ config, setConfig }: { config: AppConfig, set
                                       type="button"
                                       onClick={() => {
                                           const printWindow = window.open('', '', 'width=600,height=800');
-                                          if (printWindow) {
-                                              printWindow.document.write(`
-                                                  <html>
-                                                      <head><title>QR Sorteo Mostrador</title></head>
-                                                      <body style="display:flex; justify-content:center; align-items:center; height:100vh; flex-direction:column; font-family:sans-serif; text-align:center;">
-                                                          <h1 style="font-size:36px; margin-bottom:10px; color:#ea580c;">¡JUGÁ Y GANÁ!</h1>
-                                                          <h2 style="font-size:24px; margin-bottom:40px; color:#4b5563;">Escaneá el código para abrir tu Caja Sorpresa</h2>
-                                                          <img src="https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=${encodeURIComponent((config.contact?.pwaUrl || window.location.origin) + '/sorteo')}" />
-                                                          <p style="margin-top:40px; font-size:18px; color:#6b7280; font-weight:bold;">¡Pedile tu código secreto al cajero con tu compra!</p>
-                                                          <script>setTimeout(() => { window.print(); window.close(); }, 500);</script>
-                                                      </body>
-                                                  </html>
-                                              `);
-                                              printWindow.document.close();
-                                          }
+                                          if (!printWindow) return;
+                                          const rawBase = String(config.contact?.pwaUrl || '').trim();
+                                          const safeBase = /^https?:\/\//i.test(rawBase) ? rawBase.replace(/\/+$/, '') : window.location.origin;
+                                          const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=${encodeURIComponent(`${safeBase}/sorteo`)}`;
+
+                                          const doc = printWindow.document;
+                                          doc.title = 'QR Sorteo Mostrador';
+                                          const body = doc.body;
+                                          body.replaceChildren();
+                                          body.setAttribute('style', 'display:flex; justify-content:center; align-items:center; height:100vh; flex-direction:column; font-family:sans-serif; text-align:center;');
+
+                                          const h1 = doc.createElement('h1');
+                                          h1.setAttribute('style', 'font-size:36px; margin-bottom:10px; color:#ea580c;');
+                                          h1.textContent = '¡JUGÁ Y GANÁ!';
+
+                                          const h2 = doc.createElement('h2');
+                                          h2.setAttribute('style', 'font-size:24px; margin-bottom:40px; color:#4b5563;');
+                                          h2.textContent = 'Escaneá el código para abrir tu Caja Sorpresa';
+
+                                          const img = doc.createElement('img');
+                                          img.src = qrUrl;
+
+                                          const p = doc.createElement('p');
+                                          p.setAttribute('style', 'margin-top:40px; font-size:18px; color:#6b7280; font-weight:bold;');
+                                          p.textContent = '¡Pedile tu código secreto al cajero con tu compra!';
+
+                                          body.append(h1, h2, img, p);
+                                          img.onload = () => setTimeout(() => { printWindow.print(); printWindow.close(); }, 300);
+                                          setTimeout(() => { if (!printWindow.closed) { printWindow.print(); printWindow.close(); } }, 1500);
                                       }}
                                       className="flex items-center gap-2 px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white text-sm font-bold rounded-lg transition-colors"
                                   >
